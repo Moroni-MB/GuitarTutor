@@ -24,6 +24,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		662009A530ABABBC008F64DE /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		6625EF703062EB4500407AEC /* GuitarTutor.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GuitarTutor.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		6625EF7D3062EB4700407AEC /* GuitarTutorTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GuitarTutorTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		6625EF873062EB4700407AEC /* GuitarTutorUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GuitarTutorUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -75,6 +76,7 @@
 		6625EF673062EB4500407AEC = {
 			isa = PBXGroup;
 			children = (
+				662009A530ABABBC008F64DE /* README.md */,
 				6625EF723062EB4500407AEC /* GuitarTutor */,
 				6625EF803062EB4700407AEC /* GuitarTutorTests */,
 				6625EF8A3062EB4700407AEC /* GuitarTutorUITests */,

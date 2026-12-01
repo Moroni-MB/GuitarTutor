@@ -16,6 +16,8 @@ struct CameraPracticeView: View {
     @State private var calibration = FretboardCalibration()
     @State private var isCalibrating = false
     @State private var calibrationRequestID = 0
+    
+    @State private var showCoreMLDebug = false
 
     var body: some View {
 
@@ -42,6 +44,10 @@ struct CameraPracticeView: View {
         .onDisappear {
             camera.stopCamera()
         }
+        .sheet(isPresented: $showCoreMLDebug) {
+            CoreMLDebugView()
+        }
+
     }
 
     // MARK: - Camera Preview
@@ -196,6 +202,45 @@ struct CameraPracticeView: View {
                 )
             }
             .buttonStyle(.borderedProminent)
+            
+            
+            Button {
+                Task.detached(priority: .userInitiated) {
+                    do {
+                        let validator = try CoreMLModelValidator()
+
+                        try validator.testImage(
+                            named: "GuitarTest"
+                        )
+
+                        print("Core ML validation succeeded!")
+
+                    } catch {
+                        print(
+                            "Core ML validation failed:",
+                            error.localizedDescription
+                        )
+                    }
+                }
+            } label: {
+                Label(
+                    "Test Core ML Model",
+                    systemImage: "brain"
+                )
+            }
+            .buttonStyle(.bordered)
+
+            
+            Button {
+                showCoreMLDebug = true
+            } label: {
+                Label(
+                    "View Core ML Predictions",
+                    systemImage: "eye"
+                )
+            }
+            .buttonStyle(.borderedProminent)
+
 
             Label(
                 camera.landmarks.isEmpty
@@ -220,6 +265,8 @@ struct CameraPracticeView: View {
             alignment: .leading
         )
     }
+    
+    
 
     // MARK: - Landscape Layout
 
