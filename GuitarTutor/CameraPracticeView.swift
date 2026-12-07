@@ -37,6 +37,17 @@ struct CameraPracticeView: View {
                 width: geometry.size.width,
                 height: geometry.size.height
             )
+            
+            .onAppear {
+                camera.updateCoreMLRotation(
+                    isLandscape: isLandscape
+                )
+            }
+            .onChange(of: isLandscape) { _, newValue in
+                camera.updateCoreMLRotation(
+                    isLandscape: newValue
+                )
+            }
         }
         .onAppear {
             camera.startCamera()
@@ -67,6 +78,8 @@ struct CameraPracticeView: View {
                     session: camera.session,
                     landmarks: camera.landmarks,
                     trackedRect: camera.trackedRect,
+                    liveFretDetections: camera.liveFretDetections,
+                    liveCameraBoxes: camera.liveCameraBoxes,
                     calibration: calibration,
                     isLandscape: isLandscape,
                     calibrationRequestID: calibrationRequestID,
@@ -145,6 +158,76 @@ struct CameraPracticeView: View {
                 Text("GUIDED PRACTICE")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                
+                
+                // MARK: - Automatic Calibration
+
+                VStack(alignment: .leading, spacing: 10) {
+
+                    Text("AUTOMATIC FRETBOARD SCAN")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Text(camera.scanResult.status.rawValue)
+                        .font(.headline)
+
+                    Text(camera.scanResult.message)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+
+                    ProgressView(
+                        value: Double(camera.scanResult.acceptedFrames),
+                        total: Double(camera.scanResult.requiredFrames)
+                    )
+
+                    Text(
+                        "Stable frames: " +
+                        "\(camera.scanResult.acceptedFrames)/" +
+                        "\(camera.scanResult.requiredFrames)"
+                    )
+                    .font(.caption)
+
+                    Text(
+                        "Detected fret candidates: " +
+                        "\(camera.scanResult.detectedFrets)"
+                    )
+                    .font(.caption)
+
+                    Button {
+
+                        if camera.scanResult.status == .scanning ||
+                           camera.scanResult.status == .searching {
+
+                            camera.stopAutoScan()
+
+                        } else {
+
+                            camera.startAutoScan()
+                        }
+
+                    } label: {
+
+                        Label(
+                            camera.scanResult.status == .scanning ||
+                            camera.scanResult.status == .searching
+                                ? "Stop Scan"
+                                : "Scan Fretboard",
+                            systemImage: "viewfinder"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                }
+                .padding()
+                .frame(
+                    maxWidth: .infinity,
+                    alignment: .leading
+                )
+                .background(
+                    Color.secondary.opacity(0.1),
+                    in: RoundedRectangle(cornerRadius: 14)
+                )
+
 
                 Text("C Major")
                     .font(.largeTitle)

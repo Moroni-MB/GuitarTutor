@@ -11,6 +11,7 @@ import AVFoundation
 import Combine
 import Foundation
 import ImageIO
+import UIKit
 
 final class CameraManager: NSObject, ObservableObject {
 
@@ -34,6 +35,23 @@ final class CameraManager: NSObject, ObservableObject {
 
     private let detector = HandPoseDetector()
     private let fretboardTracker = FretboardTracker()
+    
+    private var liveFretDetector: LiveFretboardDetector?
+    
+    private let autoCalibrator = FretboardAutoCalibrator()
+
+    private var isAutoScanEnabled = false
+
+    @Published private(set) var scanResult = FretboardScanResult(
+        status: .idle,
+        acceptedFrames: 0,
+        requiredFrames: 5,
+        detectedFrets: 0,
+        message: "Start scanning when the guitar is ready."
+    )
+
+    @Published private(set) var liveFretDetections: [FretDetection] = []
+    @Published private(set) var liveCameraBoxes: [CGRect] = []
 
     private var frameCounter = 0
     private var isConfigured = false
@@ -41,6 +59,16 @@ final class CameraManager: NSObject, ObservableObject {
     // First test: native landscape-right camera orientation.
     // We will verify this on the physical iPhone.
     private let captureRotation: CGFloat = 0
+    
+    private var coreMLRotationDegrees = 0
+
+    func updateCoreMLRotation(isLandscape: Bool) {
+
+        visionQueue.async { [weak self] in
+            self?.coreMLRotationDegrees =
+                isLandscape ? 90 : 0
+        }
+    }
 
     func startCamera() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -74,6 +102,20 @@ final class CameraManager: NSObject, ObservableObject {
         sessionQueue.async { [weak self] in
             guard let self else { return }
 
+            
+            if self.liveFretDetector == nil {
+
+                do {
+                    self.liveFretDetector =
+                        try LiveFretboardDetector()
+                } catch {
+                    self.showError(
+                        "Core ML initialization failed: \(error.localizedDescription)"
+                    )
+                    return
+                }
+            }
+            
             if !self.isConfigured {
                 self.session.beginConfiguration()
                 self.session.sessionPreset = .vga640x480
@@ -130,6 +172,7 @@ final class CameraManager: NSObject, ObservableObject {
                 self.session.commitConfiguration()
                 self.isConfigured = true
             }
+            
 
             guard !self.session.isRunning else { return }
 
@@ -159,10 +202,13 @@ final class CameraManager: NSObject, ObservableObject {
             }
 
             self.stopObjectTracking()
+            self.stopAutoScan()
 
             DispatchQueue.main.async {
                 self.isRunning = false
                 self.landmarks = []
+                self.liveFretDetections = []
+                self.liveCameraBoxes = []
             }
         }
     }
@@ -220,27 +266,27 @@ extension CameraManager:
         from connection: AVCaptureConnection
     ) {
         frameCounter += 1
-
+        
         // Process every third camera frame.
         guard frameCounter % 3 == 0 else {
             return
         }
-
+        
         guard let pixelBuffer =
-            CMSampleBufferGetImageBuffer(sampleBuffer)
+                CMSampleBufferGetImageBuffer(sampleBuffer)
         else {
             return
         }
-
+        
         // Step 1: Detect hand landmarks.
         let points = detector.detect(
             pixelBuffer: pixelBuffer,
             orientation: .up
         )
-
+        
         // Step 2: Track the calibrated object.
         let trackedRegion: CGRect?
-
+        
         if fretboardTracker.isTracking {
             trackedRegion = fretboardTracker.track(
                 pixelBuffer: pixelBuffer,
@@ -249,17 +295,144 @@ extension CameraManager:
         } else {
             trackedRegion = nil
         }
-
+        
         // Capture state on the Vision processing queue.
         let trackingActive = fretboardTracker.isTracking
-
-        // Step 3: Publish results to SwiftUI.
+        
+        // MARK: - Live Core ML Fret Detection
+        
+        
+        var fretDetections: [FretDetection] = []
+        var cameraBoxes: [CGRect] = []
+        
+        let shouldRunInference = frameCounter % 6 == 0
+        
+        if shouldRunInference,
+           let liveFretDetector {
+            
+            do {
+                
+                let result = try liveFretDetector.detectWithCameraBoxes(
+                    pixelBuffer: pixelBuffer,
+                    rotationDegrees: coreMLRotationDegrees
+                )
+                
+                fretDetections = result.detections
+                cameraBoxes = result.cameraBoxes
+                
+                if isAutoScanEnabled {
+                    
+                    let newScanResult = autoCalibrator.process(
+                        detections: fretDetections
+                    )
+                    
+                    DispatchQueue.main.async { [weak self] in
+                        self?.scanResult = newScanResult
+                    }
+                    
+                    if newScanResult.status == .stable {
+                        isAutoScanEnabled = false
+                        
+                        print("\n=== AUTOMATIC FRETBOARD SCAN ===")
+                        print("Stable fretboard detected!")
+                        print("Fret candidates:", newScanResult.detectedFrets)
+                        print(
+                            "Accepted frames:",
+                            newScanResult.acceptedFrames
+                        )
+                    }
+                }
+                
+                
+                let fretCount = fretDetections.filter {
+                    $0.className.hasPrefix("fret")
+                }.count
+                
+                let handCount = fretDetections.filter {
+                    $0.className == "hand"
+                }.count
+                
+                
+                print("\n=== LIVE CORE ML ===")
+                print("Fret detections:", fretCount)
+                print("Hand detections:", handCount)
+                
+            } catch {
+                
+                print(
+                    "Live Core ML error:",
+                    error.localizedDescription
+                )
+            }
+        }
+        
+        
+        
+        // Publish results to SwiftUI.
+        
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
 
-            self.landmarks = points
-            self.trackedRect = trackedRegion
-            self.isTracking = trackingActive
+                    guard let self else { return }
+
+                    self.landmarks = points
+                    self.trackedRect = trackedRegion
+                    self.isTracking = trackingActive
+
+                    if shouldRunInference {
+                        self.liveFretDetections = fretDetections
+                        self.liveCameraBoxes = cameraBoxes
+                    }
+                }
+
+            } // Closes captureOutput()
+
+        } // Closes AVCaptureVideoDataOutputSampleBufferDelegate extension
+
+
+    
+    // MARK: - Automatic Fretboard Scan
+    extension CameraManager {
+        
+        func startAutoScan() {
+            
+            visionQueue.async { [weak self] in
+                
+                guard let self else { return }
+                
+                self.autoCalibrator.reset()
+                self.isAutoScanEnabled = true
+                
+                DispatchQueue.main.async {
+                    self.scanResult = FretboardScanResult(
+                        status: .searching,
+                        acceptedFrames: 0,
+                        requiredFrames: 5,
+                        detectedFrets: 0,
+                        message: "Position your guitar in the camera."
+                    )
+                }
+            }
+        }
+        
+        func stopAutoScan() {
+            
+            visionQueue.async { [weak self] in
+                
+                guard let self else { return }
+                
+                self.isAutoScanEnabled = false
+                self.autoCalibrator.reset()
+                
+                DispatchQueue.main.async {
+                    self.scanResult = FretboardScanResult(
+                        status: .idle,
+                        acceptedFrames: 0,
+                        requiredFrames: 5,
+                        detectedFrets: 0,
+                        message: "Scan stopped."
+                    )
+                }
+            }
         }
     }
-}
+

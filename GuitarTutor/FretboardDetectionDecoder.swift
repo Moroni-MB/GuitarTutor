@@ -24,7 +24,7 @@ struct FretDetection {
 struct FretboardDetectionDecoder {
 
     let confidenceThreshold: Float = 0.25
-    let iouThreshold: CGFloat = 0.50
+    let iouThreshold: CGFloat = 0.45
     let inputSize: CGFloat = 640
 
     // Class IDs from our pretrained model.

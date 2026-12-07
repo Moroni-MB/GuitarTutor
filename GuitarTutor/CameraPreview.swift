@@ -13,6 +13,12 @@ import UIKit
 final class CameraPreviewUIView: UIView {
     private let trackingLayer = CAShapeLayer()
     private var currentTrackedRect: CGRect?
+    
+    private let fretBoxLayer = CAShapeLayer()
+    private let handBoxLayer = CAShapeLayer()
+
+    private var currentCameraBoxes: [CGRect] = []
+    private var currentFretDetections: [FretDetection] = []
 
     override class var layerClass: AnyClass {
         AVCaptureVideoPreviewLayer.self
@@ -41,6 +47,20 @@ final class CameraPreviewUIView: UIView {
         trackingLayer.lineWidth = 3
 
         previewLayer.addSublayer(trackingLayer)
+        
+        // Green boxes for Core ML fret regions.
+        fretBoxLayer.strokeColor = UIColor.systemGreen.cgColor
+        fretBoxLayer.fillColor = UIColor.clear.cgColor
+        fretBoxLayer.lineWidth = 2
+
+        // Blue boxes for Core ML hand detections.
+        handBoxLayer.strokeColor = UIColor.systemBlue.cgColor
+        handBoxLayer.fillColor = UIColor.clear.cgColor
+        handBoxLayer.lineWidth = 2
+
+        previewLayer.addSublayer(fretBoxLayer)
+        previewLayer.addSublayer(handBoxLayer)
+
     }
     
     
@@ -117,6 +137,85 @@ final class CameraPreviewUIView: UIView {
         currentLandmarks = landmarks
         drawLandmarks()
     }
+    
+    func updateLiveDetections(
+        _ detections: [FretDetection],
+        cameraBoxes: [CGRect]
+    ) {
+        currentFretDetections = detections
+        currentCameraBoxes = cameraBoxes
+
+        drawLiveDetections()
+    }
+    
+    // MARK: - Draw Live Core ML Detections
+
+    private func drawLiveDetections() {
+
+        let fretPath = UIBezierPath()
+        let handPath = UIBezierPath()
+
+        for (index, detection) in
+            currentFretDetections.enumerated() {
+
+            guard currentCameraBoxes.indices.contains(index) else {
+                continue
+            }
+
+            let box = currentCameraBoxes[index]
+
+            guard box.width > 0, box.height > 0 else {
+                continue
+            }
+
+            // Camera boxes have normalized top-left coordinates.
+            // The preview layer applies its aspect-fill crop
+            // and front-camera mirroring.
+            let topLeft = previewLayer.layerPointConverted(
+                fromCaptureDevicePoint: CGPoint(
+                    x: box.minX,
+                    y: box.minY
+                )
+            )
+
+            let bottomRight = previewLayer.layerPointConverted(
+                fromCaptureDevicePoint: CGPoint(
+                    x: box.maxX,
+                    y: box.maxY
+                )
+            )
+
+            let displayRect = CGRect(
+                x: min(topLeft.x, bottomRight.x),
+                y: min(topLeft.y, bottomRight.y),
+                width: abs(bottomRight.x - topLeft.x),
+                height: abs(bottomRight.y - topLeft.y)
+            )
+
+            if detection.className == "hand" {
+                handPath.append(
+                    UIBezierPath(rect: displayRect)
+                )
+            } else {
+                fretPath.append(
+                    UIBezierPath(rect: displayRect)
+                )
+            }
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        fretBoxLayer.frame = previewLayer.bounds
+        handBoxLayer.frame = previewLayer.bounds
+
+        fretBoxLayer.path = fretPath.cgPath
+        handBoxLayer.path = handPath.cgPath
+
+        CATransaction.commit()
+    }
+
+
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -127,6 +226,7 @@ final class CameraPreviewUIView: UIView {
         configurePreview()
         drawLandmarks()
         drawTrackedRect()
+        drawLiveDetections()
     }
 
     private func drawLandmarks() {
@@ -249,6 +349,9 @@ struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     let landmarks: [HandLandmark]
     let trackedRect: CGRect?
+    
+    let liveFretDetections: [FretDetection]
+    let liveCameraBoxes: [CGRect]
 
     let calibration: FretboardCalibration
     let isLandscape: Bool
@@ -291,6 +394,12 @@ struct CameraPreview: UIViewRepresentable {
 
         uiView.updateLandmarks(landmarks)
         uiView.updateTrackedRect(trackedRect)
+        
+        uiView.updateLiveDetections(
+            liveFretDetections,
+            cameraBoxes: liveCameraBoxes
+        )
+
 
         // Only process new calibration requests.
         guard context.coordinator.lastRequestID

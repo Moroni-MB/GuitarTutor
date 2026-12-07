@@ -333,8 +333,35 @@ final class CoreMLModelValidator {
         }
 
         let decoder = FretboardDetectionDecoder()
-
         let detections = decoder.decode(detectionArray)
+        
+        
+        print("\n=== CORE ML COMPARISON RESULTS ===")
+
+        print("Total detections:", detections.count)
+
+        for detection in detections {
+
+            let box = detection.boundingBox
+
+            print(
+                detection.className,
+                "| confidence:",
+                String(
+                    format: "%.4f",
+                    detection.confidence
+                ),
+                "| x1:",
+                String(format: "%.2f", Double(box.minX)),
+                "| y1:",
+                String(format: "%.2f", Double(box.minY)),
+                "| x2:",
+                String(format: "%.2f", Double(box.maxX)),
+                "| y2:",
+                String(format: "%.2f", Double(box.maxY))
+            )
+        }
+
 
         let geometryAnalyzer = FretboardGeometryAnalyzer(
 
