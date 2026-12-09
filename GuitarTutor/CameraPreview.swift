@@ -12,10 +12,17 @@ import UIKit
 
 final class CameraPreviewUIView: UIView {
     private let trackingLayer = CAShapeLayer()
+    private let calibrationRegionLayer = CAShapeLayer()
     private var currentTrackedRect: CGRect?
     
     private let fretBoxLayer = CAShapeLayer()
     private let handBoxLayer = CAShapeLayer()
+    
+    private let mappedFretLayer = CAShapeLayer()
+    private var currentTrackedFretboardMap: CalibratedFretboardMap?
+    
+    private var fretNumberLayers: [CATextLayer] = []
+
 
     private var currentCameraBoxes: [CGRect] = []
     private var currentFretDetections: [FretDetection] = []
@@ -48,6 +55,18 @@ final class CameraPreviewUIView: UIView {
 
         previewLayer.addSublayer(trackingLayer)
         
+        calibrationRegionLayer.strokeColor =
+            UIColor.systemPurple.cgColor
+
+        calibrationRegionLayer.fillColor =
+            UIColor.clear.cgColor
+
+        calibrationRegionLayer.lineWidth = 2
+        calibrationRegionLayer.lineDashPattern = [6, 4]
+
+        previewLayer.addSublayer(calibrationRegionLayer)
+
+        
         // Green boxes for Core ML fret regions.
         fretBoxLayer.strokeColor = UIColor.systemGreen.cgColor
         fretBoxLayer.fillColor = UIColor.clear.cgColor
@@ -60,6 +79,13 @@ final class CameraPreviewUIView: UIView {
 
         previewLayer.addSublayer(fretBoxLayer)
         previewLayer.addSublayer(handBoxLayer)
+        
+        // Orange markers for saved fret positions.
+        mappedFretLayer.fillColor = UIColor.systemOrange.cgColor
+        mappedFretLayer.strokeColor = UIColor.white.cgColor
+        mappedFretLayer.lineWidth = 1.5
+
+        previewLayer.addSublayer(mappedFretLayer)
 
     }
     
@@ -69,6 +95,47 @@ final class CameraPreviewUIView: UIView {
         drawTrackedRect()
     }
 
+    
+    // MARK: - Draw Original Calibration Region
+
+    func updateCalibrationRegion(
+        _ map: CalibratedFretboardMap?
+    ) {
+
+        guard let map else {
+            calibrationRegionLayer.path = nil
+            return
+        }
+
+        let region = map.neckRegion
+
+        let topLeft = previewLayer.layerPointConverted(
+            fromCaptureDevicePoint: CGPoint(
+                x: region.minX,
+                y: region.minY
+            )
+        )
+
+        let bottomRight = previewLayer.layerPointConverted(
+            fromCaptureDevicePoint: CGPoint(
+                x: region.maxX,
+                y: region.maxY
+            )
+        )
+
+        let rect = CGRect(
+            x: min(topLeft.x, bottomRight.x),
+            y: min(topLeft.y, bottomRight.y),
+            width: abs(bottomRight.x - topLeft.x),
+            height: abs(bottomRight.y - topLeft.y)
+        )
+
+        calibrationRegionLayer.frame = previewLayer.bounds
+        calibrationRegionLayer.path =
+            UIBezierPath(rect: rect).cgPath
+    }
+
+    
     private func drawTrackedRect() {
 
         guard let rect = currentTrackedRect else {
@@ -76,31 +143,28 @@ final class CameraPreviewUIView: UIView {
             return
         }
 
-        // Vision uses bottom-left coordinates.
-        // Convert into capture-device top-left coordinates.
-        let topLeft = CGPoint(
-            x: rect.minX,
-            y: 1 - rect.maxY
+        // The rectangle must be in normalized
+        // camera coordinates with a top-left origin.
+
+        let topLeft = previewLayer.layerPointConverted(
+            fromCaptureDevicePoint: CGPoint(
+                x: rect.minX,
+                y: rect.minY
+            )
         )
 
-        let bottomRight = CGPoint(
-            x: rect.maxX,
-            y: 1 - rect.minY
-        )
-
-        let p1 = previewLayer.layerPointConverted(
-            fromCaptureDevicePoint: topLeft
-        )
-
-        let p2 = previewLayer.layerPointConverted(
-            fromCaptureDevicePoint: bottomRight
+        let bottomRight = previewLayer.layerPointConverted(
+            fromCaptureDevicePoint: CGPoint(
+                x: rect.maxX,
+                y: rect.maxY
+            )
         )
 
         let displayRect = CGRect(
-            x: min(p1.x, p2.x),
-            y: min(p1.y, p2.y),
-            width: abs(p2.x - p1.x),
-            height: abs(p2.y - p1.y)
+            x: min(topLeft.x, bottomRight.x),
+            y: min(topLeft.y, bottomRight.y),
+            width: abs(bottomRight.x - topLeft.x),
+            height: abs(bottomRight.y - topLeft.y)
         )
 
         CATransaction.begin()
@@ -147,6 +211,16 @@ final class CameraPreviewUIView: UIView {
 
         drawLiveDetections()
     }
+    
+    // MARK: - Update Tracked Fretboard Map
+
+    func updateTrackedFretboardMap(
+        _ map: CalibratedFretboardMap?
+    ) {
+        currentTrackedFretboardMap = map
+        drawTrackedFretMarkers()
+    }
+
     
     // MARK: - Draw Live Core ML Detections
 
@@ -216,6 +290,70 @@ final class CameraPreviewUIView: UIView {
     }
 
 
+    
+    // MARK: - Draw Tracked Fret Markers
+
+    private func drawTrackedFretMarkers() {
+
+        // Remove previous text labels.
+        fretNumberLayers.forEach {
+            $0.removeFromSuperlayer()
+        }
+        fretNumberLayers.removeAll()
+
+        let path = UIBezierPath()
+
+        guard let map = currentTrackedFretboardMap else {
+            mappedFretLayer.path = nil
+            return
+        }
+
+        for fret in map.frets {
+
+            let position = previewLayer.layerPointConverted(
+                fromCaptureDevicePoint: fret.center
+            )
+
+            let circle = CGRect(
+                x: position.x - 11,
+                y: position.y - 11,
+                width: 22,
+                height: 22
+            )
+
+            path.append(
+                UIBezierPath(ovalIn: circle)
+            )
+
+            let label = CATextLayer()
+
+            label.string = "\(fret.provisionalNumber)"
+            label.fontSize = 12
+            label.alignmentMode = .center
+            label.foregroundColor = UIColor.white.cgColor
+            label.contentsScale = UIScreen.main.scale
+
+            label.frame = CGRect(
+                x: position.x - 11,
+                y: position.y - 8,
+                width: 22,
+                height: 18
+            )
+
+            previewLayer.addSublayer(label)
+            fretNumberLayers.append(label)
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        mappedFretLayer.frame = previewLayer.bounds
+        mappedFretLayer.path = path.cgPath
+
+        CATransaction.commit()
+    }
+
+
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -227,6 +365,7 @@ final class CameraPreviewUIView: UIView {
         drawLandmarks()
         drawTrackedRect()
         drawLiveDetections()
+        drawTrackedFretMarkers()
     }
 
     private func drawLandmarks() {
@@ -352,6 +491,8 @@ struct CameraPreview: UIViewRepresentable {
     
     let liveFretDetections: [FretDetection]
     let liveCameraBoxes: [CGRect]
+    let trackedFretboardMap: CalibratedFretboardMap?
+    let calibratedFretboardMap: CalibratedFretboardMap?
 
     let calibration: FretboardCalibration
     let isLandscape: Bool
@@ -398,6 +539,13 @@ struct CameraPreview: UIViewRepresentable {
         uiView.updateLiveDetections(
             liveFretDetections,
             cameraBoxes: liveCameraBoxes
+        )
+        
+        uiView.updateTrackedFretboardMap(
+            trackedFretboardMap
+        )
+        uiView.updateCalibrationRegion(
+            calibratedFretboardMap
         )
 
 

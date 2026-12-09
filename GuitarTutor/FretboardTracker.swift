@@ -19,6 +19,14 @@ final class FretboardTracker {
     private var missedFrames = 0
     private let maxMissedFrames = 5
     private let confidenceThreshold: VNConfidence = 0.4
+    
+    // Maximum allowed center movement between
+    // consecutive accepted tracking observations.
+    private let maximumCenterMovement: CGFloat = 0.06
+
+    // Last accepted Vision tracking rectangle.
+    private var lastAcceptedRect: CGRect?
+
 
     private(set) var isTracking = false
 
@@ -44,6 +52,7 @@ final class FretboardTracker {
         trackingRequest = request
         isTracking = true
         missedFrames = 0
+        lastAcceptedRect = rect
     }
 
     // Process the next camera frame.
@@ -87,10 +96,40 @@ final class FretboardTracker {
                 return nil
             }
 
-            // A reliable tracking result was found.
+            
+            // MARK: - Validate Tracking Movement
+
+            let candidateRect = observation.boundingBox
+
+            if let previousRect = lastAcceptedRect {
+
+                let movement = hypot(
+                    candidateRect.midX - previousRect.midX,
+                    candidateRect.midY - previousRect.midY
+                )
+
+                if movement > maximumCenterMovement {
+
+                    missedFrames += 1
+
+                    print("\n=== TRACKING MOVEMENT WARNING ===")
+                    print("Unexpected movement:", movement)
+                    print("Missed frames:", missedFrames)
+
+                    if missedFrames >= maxMissedFrames {
+                        stopTracking()
+                    }
+
+                    return nil
+                }
+            }
+
+            // Accept the new position.
+            lastAcceptedRect = candidateRect
             missedFrames = 0
 
-            return observation.boundingBox
+            return candidateRect
+
 
         } catch {
             print("Tracking error: \(error)")
@@ -103,5 +142,6 @@ final class FretboardTracker {
         trackingRequest = nil
         isTracking = false
         missedFrames = 0
+        lastAcceptedRect = nil
     }
 }

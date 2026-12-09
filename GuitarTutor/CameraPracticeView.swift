@@ -80,6 +80,8 @@ struct CameraPracticeView: View {
                     trackedRect: camera.trackedRect,
                     liveFretDetections: camera.liveFretDetections,
                     liveCameraBoxes: camera.liveCameraBoxes,
+                    trackedFretboardMap: camera.trackedFretboardMap,
+                    calibratedFretboardMap: camera.calibratedFretboardMap,
                     calibration: calibration,
                     isLandscape: isLandscape,
                     calibrationRequestID: calibrationRequestID,
@@ -153,81 +155,14 @@ struct CameraPracticeView: View {
                 .font(.title2)
                 .bold()
 
+            
+            // MARK: - Guided Practice
+
             VStack(alignment: .leading, spacing: 8) {
 
                 Text("GUIDED PRACTICE")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                
-                
-                // MARK: - Automatic Calibration
-
-                VStack(alignment: .leading, spacing: 10) {
-
-                    Text("AUTOMATIC FRETBOARD SCAN")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    Text(camera.scanResult.status.rawValue)
-                        .font(.headline)
-
-                    Text(camera.scanResult.message)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-
-                    ProgressView(
-                        value: Double(camera.scanResult.acceptedFrames),
-                        total: Double(camera.scanResult.requiredFrames)
-                    )
-
-                    Text(
-                        "Stable frames: " +
-                        "\(camera.scanResult.acceptedFrames)/" +
-                        "\(camera.scanResult.requiredFrames)"
-                    )
-                    .font(.caption)
-
-                    Text(
-                        "Detected fret candidates: " +
-                        "\(camera.scanResult.detectedFrets)"
-                    )
-                    .font(.caption)
-
-                    Button {
-
-                        if camera.scanResult.status == .scanning ||
-                           camera.scanResult.status == .searching {
-
-                            camera.stopAutoScan()
-
-                        } else {
-
-                            camera.startAutoScan()
-                        }
-
-                    } label: {
-
-                        Label(
-                            camera.scanResult.status == .scanning ||
-                            camera.scanResult.status == .searching
-                                ? "Stop Scan"
-                                : "Scan Fretboard",
-                            systemImage: "viewfinder"
-                        )
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                }
-                .padding()
-                .frame(
-                    maxWidth: .infinity,
-                    alignment: .leading
-                )
-                .background(
-                    Color.secondary.opacity(0.1),
-                    in: RoundedRectangle(cornerRadius: 14)
-                )
-
 
                 Text("C Major")
                     .font(.largeTitle)
@@ -246,6 +181,122 @@ struct CameraPracticeView: View {
                 Color.secondary.opacity(0.1),
                 in: RoundedRectangle(cornerRadius: 14)
             )
+
+
+            // MARK: - Automatic Fretboard Scan
+
+            VStack(alignment: .leading, spacing: 10) {
+
+                Text("AUTOMATIC FRETBOARD SCAN")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Text(camera.scanResult.status.rawValue)
+                    .font(.headline)
+
+                Text(camera.scanResult.message)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                ProgressView(
+                    value: Double(camera.scanResult.acceptedFrames),
+                    total: Double(camera.scanResult.requiredFrames)
+                )
+
+                Text(
+                    "Stable frames: " +
+                    "\(camera.scanResult.acceptedFrames)/" +
+                    "\(camera.scanResult.requiredFrames)"
+                )
+                .font(.caption)
+
+                Text(
+                    "Detected fret candidates: " +
+                    "\(camera.scanResult.detectedFrets)"
+                )
+                .font(.caption)
+
+                Button {
+
+                    if camera.scanResult.status == .scanning ||
+                       camera.scanResult.status == .searching {
+
+                        camera.stopAutoScan()
+
+                    } else {
+
+                        camera.startAutoScan()
+                    }
+
+                } label: {
+
+                    Label(
+                        camera.scanResult.status == .scanning ||
+                        camera.scanResult.status == .searching
+                            ? "Stop Scan"
+                            : "Scan Fretboard",
+                        systemImage: "viewfinder"
+                    )
+                }
+                .buttonStyle(.borderedProminent)
+
+            }
+            .padding()
+            .frame(
+                maxWidth: .infinity,
+                alignment: .leading
+            )
+            .background(
+                Color.secondary.opacity(0.1),
+                in: RoundedRectangle(cornerRadius: 14)
+            )
+
+
+            // MARK: - Saved Fretboard Map
+
+            if let map = camera.calibratedFretboardMap {
+
+                VStack(alignment: .leading, spacing: 10) {
+
+                    Label(
+                        "Fretboard Map Created",
+                        systemImage: "checkmark.circle.fill"
+                    )
+                    .font(.headline)
+                    .foregroundStyle(.green)
+
+                    Text(
+                        "Mapped fret candidates: \(map.frets.count)"
+                    )
+
+                    Text(
+                        "Accepted frames: \(map.acceptedFrames)"
+                    )
+
+                    Text("Physical numbering: Not yet verified")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Text(
+                        "The fretboard map is saved for this " +
+                        "practice session. Neck tracking " +
+                        "will be connected next."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                }
+                .padding()
+                .frame(
+                    maxWidth: .infinity,
+                    alignment: .leading
+                )
+                .background(
+                    Color.green.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 14)
+                )
+            }
+
             
             Button {
                 isCalibrating.toggle()

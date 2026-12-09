@@ -5,6 +5,13 @@
 //  Created by Moroni Montoya Bernal on 12/4/26.
 //
 
+//
+// FretboardAutoCalibrator.swift
+// GuitarTutor
+//
+// Stage B.3.2 - Improved multi-frame calibration
+//
+
 import Foundation
 import CoreGraphics
 
@@ -21,6 +28,26 @@ struct FretboardScanResult {
     let requiredFrames: Int
     let detectedFrets: Int
     let message: String
+
+    // True only when this frame contributes
+    // to the current calibration sequence.
+    let frameAccepted: Bool
+
+    init(
+        status: FretboardScanStatus,
+        acceptedFrames: Int,
+        requiredFrames: Int,
+        detectedFrets: Int,
+        message: String,
+        frameAccepted: Bool = false
+    ) {
+        self.status = status
+        self.acceptedFrames = acceptedFrames
+        self.requiredFrames = requiredFrames
+        self.detectedFrets = detectedFrets
+        self.message = message
+        self.frameAccepted = frameAccepted
+    }
 }
 
 final class FretboardAutoCalibrator {
@@ -30,17 +57,20 @@ final class FretboardAutoCalibrator {
     private let requiredFrames = 5
     private let minimumFrets = 8
 
-    // Fraction of the 640 x 640 model image.
     private let positionTolerance: CGFloat = 0.035
     private let minimumMatchRatio: CGFloat = 0.70
 
-    private var previousCenters: [CGPoint] = []
+    private let maximumRejectedFrames = 3
+
+    private var referenceCenters: [CGPoint] = []
     private var acceptedFrames = 0
+    private var rejectedFrames = 0
     private var stable = false
 
     func reset() {
-        previousCenters = []
+        referenceCenters = []
         acceptedFrames = 0
+        rejectedFrames = 0
         stable = false
     }
 
@@ -51,20 +81,20 @@ final class FretboardAutoCalibrator {
             height: 640
         )
     ) -> FretboardScanResult {
-        
-        print("\n=== AUTO SCAN INPUT ===")
-        print("Received detections:", detections.count)
-        print("Already stable:", stable)
-        print("Accepted frames:", acceptedFrames)
-
 
         if stable {
-            return FretboardScanResult(
+            return makeResult(
                 status: .stable,
-                acceptedFrames: acceptedFrames,
-                requiredFrames: requiredFrames,
-                detectedFrets: previousCenters.count,
+                detectedFrets: referenceCenters.count,
                 message: "Fretboard scan completed."
+            )
+        }
+
+        guard imageSize.width > 0,
+              imageSize.height > 0 else {
+            return reject(
+                detectedFrets: 0,
+                message: "Invalid camera image dimensions."
             )
         }
 
@@ -73,58 +103,21 @@ final class FretboardAutoCalibrator {
         )
 
         let frets = geometry.frets
-        
-        print("Geometric fret candidates:", frets.count)
-        print("Minimum required:", minimumFrets)
-
 
         guard frets.count >= minimumFrets else {
-            reset()
-
-            return FretboardScanResult(
-                status: .searching,
-                acceptedFrames: 0,
-                requiredFrames: requiredFrames,
+            return reject(
                 detectedFrets: frets.count,
-                message: "Move the guitar closer and keep the neck visible."
+                message: "Keep more of the fretboard visible."
             )
         }
 
         let warnings = analyzer.validateSpacing(
             geometry: geometry
         )
-        
+
+        // Spacing warnings remain diagnostic.
+        // Stability is determined by spatial matches.
         print("Spacing warnings:", warnings.count)
-
-        for warning in warnings {
-            print(
-                "Warning between frets",
-                warning.fromFret,
-                "and",
-                warning.toFret
-            )
-
-            print(
-                "Measured ratio:",
-                String(
-                    format: "%.4f",
-                    Double(warning.measuredRatio)
-                )
-            )
-        }
-
-
-        guard warnings.isEmpty else {
-            reset()
-
-            return FretboardScanResult(
-                status: .searching,
-                acceptedFrames: 0,
-                requiredFrames: requiredFrames,
-                detectedFrets: frets.count,
-                message: "Hold the guitar steady so the frets are visible."
-            )
-        }
 
         let centers = frets.map {
             CGPoint(
@@ -133,54 +126,52 @@ final class FretboardAutoCalibrator {
             )
         }
 
-        if previousCenters.isEmpty {
-
-            previousCenters = centers
+        guard !referenceCenters.isEmpty else {
+            referenceCenters = centers
             acceptedFrames = 1
-            
-            print("\n=== AUTO CALIBRATION DIAGNOSTICS ===")
-            print("First valid frame accepted.")
-            print("Detected frets:", centers.count)
-            print("Stable frames:", acceptedFrames)
+            rejectedFrames = 0
 
-        } else {
-
-            
-            let matchCount = countMatchingFrets(
-                current: centers,
-                previous: previousCenters
+            return makeResult(
+                status: .scanning,
+                detectedFrets: frets.count,
+                message: "Reference frame captured.",
+                frameAccepted: true
             )
-
-            let minimumCount = min(
-                centers.count,
-                previousCenters.count
-            )
-
-            let matchRatio = CGFloat(matchCount) /
-                CGFloat(max(minimumCount, 1))
-
-            if matchRatio >= minimumMatchRatio {
-
-                acceptedFrames += 1
-
-            } else {
-
-                acceptedFrames = 1
-            }
-
-            print("\n=== AUTO CALIBRATION DIAGNOSTICS ===")
-            print("Current frets:", centers.count)
-            print("Previous frets:", previousCenters.count)
-            print("Matched frets:", matchCount)
-            print(
-                "Match ratio:",
-                String(format: "%.2f", Double(matchRatio))
-            )
-            print("Stable frames:", acceptedFrames)
-
-
-            previousCenters = centers
         }
+
+        let matches = countMatchingFrets(
+            current: centers,
+            previous: referenceCenters
+        )
+
+        let matchRatio = CGFloat(matches) /
+            CGFloat(max(
+                centers.count,
+                referenceCenters.count
+            ))
+
+        print("\n=== AUTO CALIBRATION DIAGNOSTICS ===")
+        print("Current frets:", centers.count)
+        print("Reference frets:", referenceCenters.count)
+        print("Matched frets:", matches)
+        print("Match ratio:", matchRatio)
+
+        guard matchRatio >= minimumMatchRatio,
+              matches >= minimumFrets else {
+
+            return reject(
+                detectedFrets: frets.count,
+                message: "Checking fretboard stability..."
+            )
+        }
+
+        rejectedFrames = 0
+        acceptedFrames += 1
+
+        // Retain the original reference to avoid
+        // gradual drift between accepted frames.
+
+        print("Stable frames:", acceptedFrames)
 
         if acceptedFrames >= requiredFrames {
             stable = true
@@ -188,19 +179,48 @@ final class FretboardAutoCalibrator {
             return makeResult(
                 status: .stable,
                 detectedFrets: frets.count,
-                message: "Fretboard is stable. Ready to calibrate!"
+                message: "Stable fretboard detected!",
+                frameAccepted: true
             )
         }
 
         return makeResult(
             status: .scanning,
             detectedFrets: frets.count,
-            message: "Keep the guitar steady..."
+            message: "Keep the guitar steady...",
+            frameAccepted: true
         )
     }
-    
-    
-    // MARK: - Automatic Fretboard Direction
+
+    // MARK: - Handle Rejected Frames
+
+    private func reject(
+        detectedFrets: Int,
+        message: String
+    ) -> FretboardScanResult {
+
+        rejectedFrames += 1
+
+        if rejectedFrames > maximumRejectedFrames {
+            reset()
+
+            return makeResult(
+                status: .searching,
+                detectedFrets: detectedFrets,
+                message: "Restarting calibration..."
+            )
+        }
+
+        return makeResult(
+            status: acceptedFrames > 0
+                ? .scanning
+                : .searching,
+            detectedFrets: detectedFrets,
+            message: message
+        )
+    }
+
+    // MARK: - Automatic Direction
 
     private func chooseBestGeometry(
         detections: [FretDetection]
@@ -234,67 +254,61 @@ final class FretboardAutoCalibrator {
         print("Nut right warnings:", rightWarnings.count)
         print("Nut left warnings:", leftWarnings.count)
 
-        if leftWarnings.count < rightWarnings.count {
-            print("Selected direction: Nut Left")
-            return leftGeometry
-        }
-
-        print("Selected direction: Nut Right")
-        return rightGeometry
+        return leftWarnings.count < rightWarnings.count
+            ? leftGeometry
+            : rightGeometry
     }
 
-    // MARK: - Match Frets Between Frames
+    // MARK: - Spatial Matching
 
     private func countMatchingFrets(
         current: [CGPoint],
         previous: [CGPoint]
     ) -> Int {
 
-        var remaining = previous
+        // Match the closest available pair first.
+        // Each point can only participate once.
+        var pairs: [(Int, Int, CGFloat)] = []
+
+        for (i, point) in current.enumerated() {
+            for (j, candidate) in previous.enumerated() {
+
+                let distance = hypot(
+                    point.x - candidate.x,
+                    point.y - candidate.y
+                )
+
+                if distance <= positionTolerance {
+                    pairs.append((i, j, distance))
+                }
+            }
+        }
+
+        pairs.sort { $0.2 < $1.2 }
+
+        var usedCurrent = Set<Int>()
+        var usedPrevious = Set<Int>()
         var matches = 0
 
-        for point in current {
-
-            guard !remaining.isEmpty else {
-                break
-            }
-
-            let distances = remaining.enumerated().map {
-                index, candidate in
-
-                (
-                    index,
-                    hypot(
-                        point.x - candidate.x,
-                        point.y - candidate.y
-                    )
-                )
-            }
-
-            guard let nearest = distances.min(
-                by: { $0.1 < $1.1 }
-            ) else {
+        for (i, j, _) in pairs {
+            guard !usedCurrent.contains(i),
+                  !usedPrevious.contains(j) else {
                 continue
             }
 
-            if nearest.1 <= positionTolerance {
-
-                matches += 1
-
-                // Prevent matching the same previous
-                // fret more than once.
-                remaining.remove(at: nearest.0)
-            }
+            usedCurrent.insert(i)
+            usedPrevious.insert(j)
+            matches += 1
         }
 
         return matches
     }
 
-
     private func makeResult(
         status: FretboardScanStatus,
         detectedFrets: Int,
-        message: String
+        message: String,
+        frameAccepted: Bool = false
     ) -> FretboardScanResult {
 
         FretboardScanResult(
@@ -302,7 +316,8 @@ final class FretboardAutoCalibrator {
             acceptedFrames: acceptedFrames,
             requiredFrames: requiredFrames,
             detectedFrets: detectedFrets,
-            message: message
+            message: message,
+            frameAccepted: frameAccepted
         )
     }
 }
