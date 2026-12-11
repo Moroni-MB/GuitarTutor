@@ -515,6 +515,19 @@ struct CameraPracticeView: View {
 
                     Divider()
 
+                    Text("FRETTING HAND SELECTION")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Text(camera.handSelectionDiagnostic)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled)
+
+                    Text("Core ML hand detections: \(camera.coreMLHandDetectionCount) (visualization only)")
+                        .font(.caption)
+
+                    Divider()
+
             // MARK: - Saved Fretboard Map
 
             if let map = camera.calibratedFretboardMap {

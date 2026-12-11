@@ -16,7 +16,6 @@ final class CameraPreviewUIView: UIView {
     private var currentTrackedRect: CGRect?
     
     private let fretBoxLayer = CAShapeLayer()
-    private let handBoxLayer = CAShapeLayer()
     
     private let mappedFretLayer = CAShapeLayer()
     private var currentTrackedFretboardMap: CalibratedFretboardMap?
@@ -72,13 +71,7 @@ final class CameraPreviewUIView: UIView {
         fretBoxLayer.fillColor = UIColor.clear.cgColor
         fretBoxLayer.lineWidth = 2
 
-        // Blue boxes for Core ML hand detections.
-        handBoxLayer.strokeColor = UIColor.systemBlue.cgColor
-        handBoxLayer.fillColor = UIColor.clear.cgColor
-        handBoxLayer.lineWidth = 2
-
         previewLayer.addSublayer(fretBoxLayer)
-        previewLayer.addSublayer(handBoxLayer)
         
         // Orange markers for saved fret positions.
         mappedFretLayer.fillColor = UIColor.systemOrange.cgColor
@@ -227,12 +220,11 @@ final class CameraPreviewUIView: UIView {
     private func drawLiveDetections() {
 
         let fretPath = UIBezierPath()
-        let handPath = UIBezierPath()
 
         for (index, detection) in
             currentFretDetections.enumerated() {
-
-            guard currentCameraBoxes.indices.contains(index) else {
+            guard detection.className != "hand",
+                  currentCameraBoxes.indices.contains(index) else {
                 continue
             }
 
@@ -266,25 +258,14 @@ final class CameraPreviewUIView: UIView {
                 height: abs(bottomRight.y - topLeft.y)
             )
 
-            if detection.className == "hand" {
-                handPath.append(
-                    UIBezierPath(rect: displayRect)
-                )
-            } else {
-                fretPath.append(
-                    UIBezierPath(rect: displayRect)
-                )
-            }
+            fretPath.append(UIBezierPath(rect: displayRect))
         }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
         fretBoxLayer.frame = previewLayer.bounds
-        handBoxLayer.frame = previewLayer.bounds
-
         fretBoxLayer.path = fretPath.cgPath
-        handBoxLayer.path = handPath.cgPath
 
         CATransaction.commit()
     }

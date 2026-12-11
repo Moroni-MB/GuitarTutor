@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		66D0849D30CA2185007DA668 /* AGENTS.md in Resources */ = {isa = PBXBuildFile; fileRef = 66D0849C30CA2185007DA668 /* AGENTS.md */; };
+		66D084FC30CC7C63007DA668 /* FrettingHandSelector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66D084FB30CC7C63007DA668 /* FrettingHandSelector.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -33,6 +34,7 @@
 		6625EF7D3062EB4700407AEC /* GuitarTutorTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GuitarTutorTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		6625EF873062EB4700407AEC /* GuitarTutorUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GuitarTutorUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		66D0849C30CA2185007DA668 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
+		66D084FB30CC7C63007DA668 /* FrettingHandSelector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrettingHandSelector.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -86,6 +88,7 @@
 				6625EF723062EB4500407AEC /* GuitarTutor */,
 				6625EF803062EB4700407AEC /* GuitarTutorTests */,
 				6625EF8A3062EB4700407AEC /* GuitarTutorUITests */,
+				66D084FB30CC7C63007DA668 /* FrettingHandSelector.swift */,
 				6625EF713062EB4500407AEC /* Products */,
 			);
 			sourceTree = "<group>";
@@ -245,6 +248,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				66D084FC30CC7C63007DA668 /* FrettingHandSelector.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -16,6 +16,9 @@ import UIKit
 final class CameraManager: NSObject, ObservableObject {
     
     @Published var landmarks: [HandLandmark] = []
+    @Published private(set) var handSelectionDiagnostic =
+        "Waiting for Vision hand candidates."
+    @Published private(set) var coreMLHandDetectionCount = 0
     @Published var isRunning = false
     @Published var errorMessage: String?
     
@@ -37,7 +40,11 @@ final class CameraManager: NSObject, ObservableObject {
     )
     
     private let detector = HandPoseDetector()
-    
+    private var frettingHandSelector = FrettingHandSelector()
+
+    // The confirmation snapshot is owned by visionQueue.
+    private var visionConfirmedFirstPosition: ConfirmedFirstPosition?
+
     // MARK: - Finger-to-Fret Mapping
 
     private let fingerFretMapper = FingerFretMapper()
@@ -333,6 +340,8 @@ final class CameraManager: NSObject, ObservableObject {
                 self.fretboardTracker.stopTracking()
                 self.trackingReferenceMap = nil
                 self.trackingReferenceRegion = nil
+                self.visionConfirmedFirstPosition = nil
+                self.frettingHandSelector.reset()
                 self.lastVerifiedFrame = nil
                 self.trackingQualityState = .lost
                 self.validatedTrackingOffset = .zero
@@ -1132,6 +1141,9 @@ final class CameraManager: NSObject, ObservableObject {
         )
 
         confirmedFirstPosition = confirmation
+        visionQueue.async { [weak self] in
+            self?.visionConfirmedFirstPosition = confirmation
+        }
 
         // Resolve against the most recent map
         // when tracking is available.
@@ -1150,6 +1162,9 @@ final class CameraManager: NSObject, ObservableObject {
         confirmedFirstPosition = nil
         liveFirstThreeFrets = []
         fingerFretMatches = []
+        visionQueue.async { [weak self] in
+            self?.visionConfirmedFirstPosition = nil
+        }
     }
 
 }
@@ -1179,15 +1194,10 @@ extension CameraManager:
         }
         
         // Step 1: Detect hand landmarks.
-        let points = detector.detect(
+        let handCandidates = detector.detect(
             pixelBuffer: pixelBuffer,
             orientation: .up
         )
-        
-        if frameCounter % 30 == 0 {
-            print("\n=== APPLE VISION HAND DIAGNOSTICS ===")
-            print("Detected landmarks:", points.count)
-        }
         
         // Step 2: Track the calibrated object.
         let trackedRegion: CGRect?
@@ -1254,6 +1264,18 @@ extension CameraManager:
         if !trackingActive {
             trackingReferenceMap = nil
             trackingReferenceRegion = nil
+        }
+
+        let handSelection = frettingHandSelector.select(
+            candidates: handCandidates,
+            fretboardMap: movingFretboardMap ?? trackingReferenceMap,
+            confirmedFirstPosition: visionConfirmedFirstPosition
+        )
+        let points = handSelection.landmarks
+
+        if frameCounter % 30 == 0 {
+            print("\n=== FRETTING HAND SELECTION ===")
+            print(handSelection.diagnosticMessage)
         }
 
         
@@ -1587,6 +1609,7 @@ extension CameraManager:
                     guard let self else { return }
 
                     self.landmarks = points
+                    self.handSelectionDiagnostic = handSelection.diagnosticMessage
                     self.trackingQuality = frameTrackingQuality
 
                     // Avoid overwriting a newly initialized tracker
@@ -1641,6 +1664,9 @@ extension CameraManager:
                     if shouldRunInference {
                         self.liveFretDetections = fretDetections
                         self.liveCameraBoxes = cameraBoxes
+                        self.coreMLHandDetectionCount = fretDetections.filter {
+                            $0.className == "hand"
+                        }.count
                     }
             
                     
@@ -1648,6 +1674,8 @@ extension CameraManager:
             // MARK: - Experimental Finger-to-Fret Mapping
 
             if trackingActive,
+               (handSelection.status == .selected ||
+                handSelection.status == .stable),
                let confirmation = self.confirmedFirstPosition,
                let currentMap = movingFretboardMap,
                currentMap.createdAt == confirmation.calibrationID,
@@ -1686,6 +1714,8 @@ extension CameraManager:
                 self.autoCalibrator.reset()
                 self.fretboardMapBuilder.reset()
                 self.isAutoScanEnabled = true
+                self.visionConfirmedFirstPosition = nil
+                self.frettingHandSelector.reset()
                 
                 self.fretboardTracker.stopTracking()
                 self.trackingReferenceMap = nil

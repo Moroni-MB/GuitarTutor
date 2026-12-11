@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import GuitarTutor
@@ -86,6 +87,216 @@ struct GuitarTutorTests {
         #expect(smoother.append(.silence) == .cMajor)
         #expect(smoother.append(.silence) == .cMajor)
         #expect(smoother.append(.silence) == .silence)
+    }
+
+    @Test func selectorChoosesTheOnlyHandNearFirstThreeFrets() {
+        var selector = FrettingHandSelector()
+        let result = selector.select(
+            candidates: [hand(id: 0, x: 0.22, y: 0.43)],
+            fretboardMap: map(leftSide: true)
+        )
+
+        #expect(result.selectedCandidateID == 0)
+        #expect(result.status == .selected)
+        #expect(!result.landmarks.isEmpty)
+    }
+
+    @Test func selectorPrefersFrettingHandOverStrummingHand() {
+        var selector = FrettingHandSelector()
+        let result = selector.select(
+            candidates: [
+                hand(id: 0, x: 0.78, y: 0.78),
+                hand(id: 1, x: 0.22, y: 0.43)
+            ],
+            fretboardMap: map(leftSide: true)
+        )
+
+        #expect(result.selectedCandidateID == 1)
+    }
+
+    @Test func higherConfidenceStrummingHandDoesNotReplaceFrettingHand() {
+        var selector = FrettingHandSelector()
+        let fretHand = hand(id: 0, x: 0.22, y: 0.43, confidence: 0.55)
+        let strumHand = hand(id: 1, x: 0.78, y: 0.78, confidence: 0.99)
+        let result = selector.select(
+            candidates: [strumHand, fretHand],
+            fretboardMap: map(leftSide: true)
+        )
+
+        #expect(result.selectedCandidateID == 0)
+    }
+
+    @Test func selectorKeepsPartiallyOccludedFrettingHand() {
+        var selector = FrettingHandSelector()
+        _ = selector.select(
+            candidates: [hand(id: 0, x: 0.22, y: 0.43)],
+            fretboardMap: map(leftSide: true)
+        )
+        let partiallyOccluded = hand(
+            id: 0,
+            x: 0.22,
+            y: 0.43,
+            fingertipCount: 2
+        )
+        let result = selector.select(
+            candidates: [partiallyOccluded],
+            fretboardMap: map(leftSide: true)
+        )
+
+        #expect(result.selectedCandidateID == 0)
+        #expect(!result.landmarks.isEmpty)
+    }
+
+    @Test func selectorWithholdsLandmarksWhenOnlyStrummingHandRemains() {
+        var selector = FrettingHandSelector()
+        _ = selector.select(
+            candidates: [hand(id: 0, x: 0.22, y: 0.43)],
+            fretboardMap: map(leftSide: true)
+        )
+
+        var result = selector.select(
+            candidates: [hand(id: 1, x: 0.78, y: 0.78)],
+            fretboardMap: map(leftSide: true)
+        )
+        #expect(result.status == .temporarilyOccluded)
+        #expect(result.landmarks.isEmpty)
+
+        for _ in 0..<12 {
+            result = selector.select(
+                candidates: [hand(id: 1, x: 0.78, y: 0.78)],
+                fretboardMap: map(leftSide: true)
+            )
+        }
+        #expect(result.landmarks.isEmpty)
+        #expect(result.selectedCandidateID == nil)
+    }
+
+    @Test func selectorReacquiresFrettingHandAfterTemporaryLoss() {
+        var selector = FrettingHandSelector()
+        _ = selector.select(
+            candidates: [hand(id: 0, x: 0.22, y: 0.43)],
+            fretboardMap: map(leftSide: true)
+        )
+        for _ in 0..<3 {
+            _ = selector.select(candidates: [], fretboardMap: map(leftSide: true))
+        }
+
+        let result = selector.select(
+            candidates: [hand(id: 0, x: 0.22, y: 0.43)],
+            fretboardMap: map(leftSide: true)
+        )
+        #expect(result.selectedCandidateID == 0)
+        #expect(!result.landmarks.isEmpty)
+    }
+
+    @Test func selectorReturnsUnavailableWhenBothHandsAreFarFromFretboard() {
+        var selector = FrettingHandSelector()
+        let result = selector.select(
+            candidates: [
+                hand(id: 0, x: 0.78, y: 0.78),
+                hand(id: 1, x: 0.82, y: 0.70)
+            ],
+            fretboardMap: map(leftSide: true)
+        )
+
+        #expect(result.landmarks.isEmpty)
+        #expect(result.selectedCandidateID == nil)
+        #expect(result.status == .uncertain)
+    }
+
+    @Test func selectorUsesGeometryWhenFretboardIsOnReversedSide() {
+        var selector = FrettingHandSelector()
+        let result = selector.select(
+            candidates: [
+                hand(id: 0, x: 0.22, y: 0.43),
+                hand(id: 1, x: 0.78, y: 0.43)
+            ],
+            fretboardMap: map(leftSide: false)
+        )
+
+        #expect(result.selectedCandidateID == 1)
+    }
+
+    @Test func selectorPreservesPreviewBeforeCalibration() {
+        var selector = FrettingHandSelector()
+        let result = selector.select(
+            candidates: [hand(id: 0, x: 0.76, y: 0.76)],
+            fretboardMap: nil
+        )
+
+        #expect(result.status == .unlocalized)
+        #expect(result.selectedCandidateID == 0)
+        #expect(!result.landmarks.isEmpty)
+    }
+
+    @Test func selectorMaintainsIdentityWhenVisionCandidateOrderChanges() {
+        var selector = FrettingHandSelector()
+        let first = selector.select(
+            candidates: [
+                hand(id: 0, x: 0.78, y: 0.78),
+                hand(id: 1, x: 0.22, y: 0.43)
+            ],
+            fretboardMap: map(leftSide: true)
+        )
+        let next = selector.select(
+            candidates: [
+                hand(id: 0, x: 0.22, y: 0.43),
+                hand(id: 1, x: 0.78, y: 0.78)
+            ],
+            fretboardMap: map(leftSide: true)
+        )
+
+        #expect(first.selectedCandidateID == 1)
+        #expect(next.selectedCandidateID == 0)
+        #expect(next.status == .stable)
+    }
+
+    private func hand(
+        id: Int,
+        x: CGFloat,
+        y: CGFloat,
+        confidence: Float = 0.9,
+        fingertipCount: Int = 3
+    ) -> HandPoseCandidate {
+        let tipNames = ["indexTip", "middleTip", "ringTip"]
+        var landmarks = tipNames.prefix(fingertipCount).map {
+            HandLandmark(
+                id: $0,
+                x: x,
+                y: 1 - y,
+                confidence: confidence
+            )
+        }
+        landmarks.append(
+            HandLandmark(
+                id: "wrist",
+                x: x,
+                y: 1 - y,
+                confidence: confidence
+            )
+        )
+        return HandPoseCandidate(id: id, landmarks: landmarks)
+    }
+
+    private func map(leftSide: Bool) -> CalibratedFretboardMap {
+        let x: CGFloat = leftSide ? 0.20 : 0.72
+        let frets = (0..<3).map { index in
+            let y = CGFloat(0.40 + Double(index) * 0.08)
+            let box = CGRect(x: x, y: y, width: 0.06, height: 0.06)
+            return MappedFret(
+                provisionalNumber: index + 1,
+                center: CGPoint(x: box.midX, y: box.midY),
+                boundingBox: box,
+                observations: 5
+            )
+        }
+        return CalibratedFretboardMap(
+            frets: frets,
+            neckRegion: CGRect(x: leftSide ? 0.16 : 0.68, y: 0.35, width: 0.20, height: 0.30),
+            acceptedFrames: 5,
+            createdAt: Date(timeIntervalSince1970: 1),
+            physicalNumberingVerified: true
+        )
     }
 
     private func analyze(

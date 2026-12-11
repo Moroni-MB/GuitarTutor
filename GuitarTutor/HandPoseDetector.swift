@@ -1,4 +1,3 @@
-
 import Foundation
 import Vision
 import CoreVideo
@@ -12,18 +11,16 @@ struct HandLandmark: Identifiable {
 }
 
 final class HandPoseDetector {
-
     private let request = VNDetectHumanHandPoseRequest()
 
     init() {
-        request.maximumHandCount = 1
+        request.maximumHandCount = 2
     }
 
     func detect(
         pixelBuffer: CVPixelBuffer,
         orientation: CGImagePropertyOrientation = .up
-    ) -> [HandLandmark] {
-
+    ) -> [HandPoseCandidate] {
         let handler = VNImageRequestHandler(
             cvPixelBuffer: pixelBuffer,
             orientation: orientation,
@@ -33,25 +30,25 @@ final class HandPoseDetector {
         do {
             try handler.perform([request])
 
-            guard let observation = request.results?.first else {
-                return []
-            }
-
-            let points = try observation.recognizedPoints(.all)
-
-            return points.compactMap { name, point in
-                guard point.confidence > 0.4 else {
+            return (request.results ?? []).enumerated().compactMap {
+                index, observation in
+                guard let points = try? observation.recognizedPoints(.all) else {
                     return nil
                 }
 
-                return HandLandmark(
-                    id: String(describing: name),
-                    x: point.location.x,
-                    y: point.location.y,
-                    confidence: point.confidence
-                )
-            }
+                let landmarks = points.compactMap { name, point -> HandLandmark? in
+                    guard point.confidence > 0.4 else { return nil }
+                    return HandLandmark(
+                        id: String(describing: name),
+                        x: point.location.x,
+                        y: point.location.y,
+                        confidence: point.confidence
+                    )
+                }
 
+                guard !landmarks.isEmpty else { return nil }
+                return HandPoseCandidate(id: index, landmarks: landmarks)
+            }
         } catch {
             print("Vision hand detection error: \(error)")
             return []
