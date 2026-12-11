@@ -17,8 +17,7 @@ final class AudioCaptureService {
 
     private let audioEngine = AVAudioEngine()
     private let sessionQueue = DispatchQueue(label: "GuitarTutor.audio.session")
-    private let consumersLock = NSLock()
-    private var consumers: [UUID: FrameHandler] = [:]
+    private let consumerRegistry = AudioCaptureConsumerRegistry()
 
     // Accessed only on sessionQueue.
     private var pendingCompletions: [UUID: StartCompletion] = [:]
@@ -34,9 +33,7 @@ final class AudioCaptureService {
         completion: @escaping StartCompletion
     ) -> UUID {
         let identifier = UUID()
-        consumersLock.lock()
-        consumers[identifier] = onFrame
-        consumersLock.unlock()
+        consumerRegistry.register(onFrame, id: identifier)
 
         sessionQueue.async { [weak self] in
             guard let self else { return }
@@ -48,9 +45,7 @@ final class AudioCaptureService {
     }
 
     func release(_ identifier: UUID) {
-        consumersLock.lock()
-        consumers[identifier] = nil
-        consumersLock.unlock()
+        consumerRegistry.remove(id: identifier)
 
         sessionQueue.async { [weak self] in
             guard let self else { return }
@@ -64,9 +59,7 @@ final class AudioCaptureService {
     }
 
     private var hasConsumers: Bool {
-        consumersLock.lock()
-        defer { consumersLock.unlock() }
-        return !consumers.isEmpty
+        !consumerRegistry.isEmpty
     }
 
     private func startIfNeeded() {
@@ -152,9 +145,7 @@ final class AudioCaptureService {
     /// The real-time callback only snapshots subscribers and hands off copied
     /// samples. Subscribers enqueue analysis on their own serial queues.
     private func deliver(_ frame: AudioCaptureFrame) {
-        consumersLock.lock()
-        let handlers = Array(consumers.values)
-        consumersLock.unlock()
+        let handlers = consumerRegistry.handlers
 
         for handler in handlers {
             handler(frame)
@@ -182,6 +173,39 @@ final class AudioCaptureService {
             options: [.notifyOthersOnDeactivation]
         )
         isSessionActive = false
+    }
+}
+
+/// Thread-safe subscriber bookkeeping, separated so shared audio lease behavior
+/// can be regression-tested without starting a microphone in unit tests.
+final class AudioCaptureConsumerRegistry {
+    typealias FrameHandler = (AudioCaptureFrame) -> Void
+
+    private let lock = NSLock()
+    private var consumers: [UUID: FrameHandler] = [:]
+
+    var isEmpty: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return consumers.isEmpty
+    }
+
+    var handlers: [FrameHandler] {
+        lock.lock()
+        defer { lock.unlock() }
+        return Array(consumers.values)
+    }
+
+    func register(_ handler: @escaping FrameHandler, id: UUID) {
+        lock.lock()
+        consumers[id] = handler
+        lock.unlock()
+    }
+
+    func remove(id: UUID) {
+        lock.lock()
+        consumers[id] = nil
+        lock.unlock()
     }
 }
 

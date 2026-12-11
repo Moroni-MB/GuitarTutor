@@ -13,13 +13,82 @@ struct GuitarTutorTests {
         #expect(GuitarNote.fromFrequency(195)?.name == "G3")
     }
 
-    @Test func chordAnalyzerRejectsSilence() {
+    @Test func chordAnalyzerRejectsSilenceAndReportsActivityGate() {
         let result = CMajorChordAnalyzer().analyze(
             samples: [Float](repeating: 0, count: sampleCount),
             sampleRate: sampleRate
         )
 
         #expect(result.decision == .silence)
+        #expect(!result.activityGatePassed)
+        #expect(result.rejectionReason == "below audio activity gate")
+    }
+
+    @Test func chordAnalyzerRecognizesNormalVolumeCMajor() {
+        let result = analyze(
+            notes: [(48, 0.14), (52, 0.13), (55, 0.12)],
+            harmonics: true,
+            signalScale: 0.03,
+            estimatedNoiseFloor: 0.0005
+        )
+
+        #expect(result.rms > 0.003 && result.rms < 0.008)
+        #expect(result.activityGatePassed)
+        #expect(result.decision == .cMajor)
+    }
+
+    @Test func chordAnalyzerPreservesLoudCMajorRecognition() {
+        let result = analyze(
+            notes: [(48, 0.14), (52, 0.13), (55, 0.12)],
+            harmonics: true
+        )
+
+        #expect(result.decision == .cMajor)
+        #expect(result.activityGatePassed)
+    }
+
+    @Test func chordAnalyzerRejectsQuietBackgroundAtAdaptiveGate() {
+        let quietNoise = signal(notes: [], noiseAmplitude: 0.0005)
+        let result = CMajorChordAnalyzer().analyze(
+            samples: quietNoise,
+            sampleRate: sampleRate,
+            estimatedNoiseFloor: 0.0005
+        )
+
+        #expect(result.decision == .silence)
+        #expect(!result.activityGatePassed)
+        #expect(abs(result.activityThreshold - 0.00125) < 0.000001)
+    }
+
+    @Test func noiseFloorEstimatorUsesLowRecentPercentileAndResets() {
+        var estimator = CMajorNoiseFloorEstimator()
+        _ = estimator.append(rms: 0.0005)
+        _ = estimator.append(rms: 0.005)
+        let floor = estimator.append(rms: 0.006)
+
+        #expect(floor == 0.0005)
+        estimator.reset()
+        #expect(estimator.estimatedNoiseFloor == 0.00035)
+    }
+
+    @Test func chordAnalyzerEvaluatesBriefStrumTransientWindow() {
+        let fullChord = signal(
+            notes: [(48, 0.14), (52, 0.13), (55, 0.12)],
+            harmonics: true
+        )
+        let transientLength = 4_800 // 100 ms at 48 kHz, shorter than one analysis window.
+        let transient = fullChord.enumerated().map { index, sample in
+            index < transientLength ? sample : 0
+        }
+        let result = CMajorChordAnalyzer().analyze(
+            samples: transient,
+            sampleRate: sampleRate,
+            estimatedNoiseFloor: 0.0005
+        )
+
+        #expect(result.rms > result.activityThreshold)
+        #expect(result.activityGatePassed)
+        #expect(result.decision == .cMajor)
     }
 
     @Test func chordAnalyzerDoesNotCallBackgroundNoiseCMajor() {
@@ -87,6 +156,25 @@ struct GuitarTutorTests {
         #expect(smoother.append(.silence) == .cMajor)
         #expect(smoother.append(.silence) == .cMajor)
         #expect(smoother.append(.silence) == .silence)
+    }
+
+    @Test func audioCaptureRegistryKeepsOtherConsumersAfterOneLeaseIsReleased() {
+        let registry = AudioCaptureConsumerRegistry()
+        let firstID = UUID()
+        let secondID = UUID()
+        registry.register({ _ in }, id: firstID)
+        registry.register({ _ in }, id: secondID)
+
+        #expect(!registry.isEmpty)
+        #expect(registry.handlers.count == 2)
+
+        registry.remove(id: firstID)
+        #expect(!registry.isEmpty)
+        #expect(registry.handlers.count == 1)
+
+        registry.remove(id: secondID)
+        #expect(registry.isEmpty)
+        #expect(registry.handlers.isEmpty)
     }
 
     @Test func selectorChoosesTheOnlyHandNearFirstThreeFrets() {
@@ -302,11 +390,19 @@ struct GuitarTutorTests {
     private func analyze(
         notes: [(midi: Int, amplitude: Float)],
         harmonics: Bool,
-        detuneCents: Float = 0
+        detuneCents: Float = 0,
+        signalScale: Float = 1,
+        estimatedNoiseFloor: Float = 0.00035
     ) -> CMajorChordAnalysis {
         CMajorChordAnalyzer().analyze(
-            samples: signal(notes: notes, harmonics: harmonics, detuneCents: detuneCents),
-            sampleRate: sampleRate
+            samples: signal(
+                notes: notes,
+                harmonics: harmonics,
+                detuneCents: detuneCents,
+                scale: signalScale
+            ),
+            sampleRate: sampleRate,
+            estimatedNoiseFloor: estimatedNoiseFloor
         )
     }
 
@@ -314,7 +410,8 @@ struct GuitarTutorTests {
         notes: [(midi: Int, amplitude: Float)],
         harmonics: Bool = false,
         detuneCents: Float = 0,
-        noiseAmplitude: Float = 0
+        noiseAmplitude: Float = 0,
+        scale: Float = 1
     ) -> [Float] {
         var randomState: UInt32 = 0x1234_5678
         return (0..<sampleCount).map { sampleIndex in
@@ -335,7 +432,7 @@ struct GuitarTutorTests {
 
             randomState = 1_664_525 &* randomState &+ 1_013_904_223
             let unitNoise = Float(randomState) / Float(UInt32.max) * 2 - 1
-            return value + unitNoise * noiseAmplitude
+            return value * scale + unitNoise * noiseAmplitude
         }
     }
 }

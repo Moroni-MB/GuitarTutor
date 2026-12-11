@@ -54,6 +54,7 @@ final class CMajorAudioPracticeModel: ObservableObject {
     private var generation = 0
     private var pendingSamples: [Float] = []
     private var smoother = CMajorChordSmoother()
+    private var noiseFloorEstimator = CMajorNoiseFloorEstimator()
     private var analyzedWindowCount = 0
 
     func startListening() {
@@ -66,6 +67,7 @@ final class CMajorAudioPracticeModel: ObservableObject {
         processingQueue.async { [weak self] in
             self?.pendingSamples.removeAll()
             self?.smoother.reset()
+            self?.noiseFloorEstimator.reset()
             self?.analyzedWindowCount = 0
         }
 
@@ -114,6 +116,7 @@ final class CMajorAudioPracticeModel: ObservableObject {
         processingQueue.async { [weak self] in
             self?.pendingSamples.removeAll()
             self?.smoother.reset()
+            self?.noiseFloorEstimator.reset()
             self?.analyzedWindowCount = 0
         }
         latestAnalysis = nil
@@ -129,17 +132,24 @@ final class CMajorAudioPracticeModel: ObservableObject {
             analyzedWindowCount += 1
             let currentWindowCount = analyzedWindowCount
 
+            let rms = AudioAnalyzer.calculateRMS(samples: samples)
+            let estimatedNoiseFloor = noiseFloorEstimator.append(rms: rms)
             let analysis = analyzer.analyze(
                 samples: samples,
-                sampleRate: frame.sampleRate
+                sampleRate: frame.sampleRate,
+                estimatedNoiseFloor: estimatedNoiseFloor
             )
             let smoothedDecision = smoother.append(analysis.decision)
             if currentWindowCount.isMultiple(of: 12) {
                 print(
                     "=== C MAJOR AUDIO INPUT === " +
                     "RMS: \(String(format: "%.4f", analysis.rms)), " +
+                    "noise: \(String(format: "%.4f", analysis.estimatedNoiseFloor)), " +
+                    "gate: \(String(format: "%.4f", analysis.activityThreshold)) " +
+                    "(\(analysis.activityGatePassed ? "pass" : "blocked")), " +
                     "sample rate: \(Int(frame.sampleRate)) Hz, " +
-                    "raw: \(analysis.decision), smoothed: \(smoothedDecision)"
+                    "raw: \(analysis.decision), smoothed: \(smoothedDecision)" +
+                    (analysis.rejectionReason.map { ", reason: \($0)" } ?? "")
                 )
             }
             let displayState = displayState(
@@ -175,7 +185,7 @@ final class CMajorAudioPracticeModel: ObservableObject {
         case .notCMajor:
             return .notConfidentC
         case .uncertain:
-            if analysis.rms >= 0.01, windowCount == 1 {
+            if analysis.activityGatePassed, windowCount == 1 {
                 return .soundDetected
             }
             return windowCount < 5 ? .analyzing : .unclear

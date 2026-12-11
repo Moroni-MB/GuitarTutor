@@ -33,6 +33,10 @@ struct CMajorChordAnalysis: Equatable {
     let decision: CMajorChordDecision
     let confidence: Float
     let rms: Float
+    let estimatedNoiseFloor: Float
+    let activityThreshold: Float
+    let activityGatePassed: Bool
+    let rejectionReason: String?
     let presentPitchClasses: [String]
     let tones: [CMajorToneDiagnostic]
 
@@ -40,19 +44,24 @@ struct CMajorChordAnalysis: Equatable {
         let toneSummary = tones.map { tone in
             let marker = tone.isPresent ? "+" : "-"
             return String(
-                format: "%@%@ %.1fHz %.3f",
+                format: "%@%@ %.1fHz %.4f",
                 marker,
                 tone.note,
                 tone.measuredFrequency,
                 tone.amplitude
             )
         }.joined(separator: " | ")
+        let rejection = rejectionReason.map { " · rejected: \($0)" } ?? ""
         return String(
-            format: "RMS %.3f, confidence %.2f, pitch classes [%@]\n%@",
+            format: "RMS %.4f · noise %.4f · gate %.4f (%@) · confidence %.2f · pitch classes [%@]\n%@%@",
             rms,
+            estimatedNoiseFloor,
+            activityThreshold,
+            activityGatePassed ? "pass" : "blocked",
             confidence,
             presentPitchClasses.joined(separator: ","),
-            toneSummary
+            toneSummary,
+            rejection
         )
     }
 }
@@ -61,8 +70,12 @@ struct CMajorChordAnalysis: Equatable {
 /// It reports chord-class evidence only; it cannot identify strings or verify
 /// the exact x32010 voicing.
 struct CMajorChordAnalyzer {
-    private let minimumRMS: Float = 0.01
-    private let minimumNoteAmplitude: Float = 0.004
+    // The activity gate follows a bounded estimate of ambient RMS. The cap
+    // prevents a strum during startup from making its own gate unreachable.
+    private let minimumRMS: Float = 0.001
+    private let maximumRMSGate: Float = 0.0018
+    private let noiseFloorMultiplier: Float = 2.5
+    private let minimumNoteAmplitude: Float = 0.0005
     private let relativeAmplitudeThreshold: Float = 0.20
     private let midiRange = 40...76 // E2 through E5: guitar fundamentals and useful partials.
     private let tuningOffsetsInCents: [Float] = [-24, -12, 0, 12, 24]
@@ -70,13 +83,42 @@ struct CMajorChordAnalyzer {
     private let noteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
     private let harmonicWeights: [Int: Float] = [2: 0.65, 3: 0.45, 4: 0.30, 5: 0.25, 6: 0.20]
 
-    func analyze(samples: [Float], sampleRate: Float) -> CMajorChordAnalysis {
+    func analyze(
+        samples: [Float],
+        sampleRate: Float,
+        estimatedNoiseFloor: Float = 0.00035
+    ) -> CMajorChordAnalysis {
         let rms = AudioAnalyzer.calculateRMS(samples: samples)
+        let noiseFloor = estimatedNoiseFloor.isFinite
+            ? max(0, estimatedNoiseFloor)
+            : 0
+        let activityThreshold = min(
+            maximumRMSGate,
+            max(minimumRMS, noiseFloor * noiseFloorMultiplier)
+        )
         guard samples.count >= 4096, sampleRate > 0, sampleRate.isFinite else {
-            return result(.uncertain, confidence: 0, rms: rms, pitchClasses: [], tones: [])
+            return result(
+                .uncertain,
+                confidence: 0,
+                rms: rms,
+                noiseFloor: noiseFloor,
+                activityThreshold: activityThreshold,
+                rejectionReason: "insufficient samples or invalid sample rate",
+                pitchClasses: [],
+                tones: []
+            )
         }
-        guard AudioAnalyzer.hasMeaningfulAudio(rms: rms, threshold: minimumRMS) else {
-            return result(.silence, confidence: 0, rms: rms, pitchClasses: [], tones: expectedToneDiagnostics(from: [:], threshold: .infinity))
+        guard AudioAnalyzer.hasMeaningfulAudio(rms: rms, threshold: activityThreshold) else {
+            return result(
+                .silence,
+                confidence: 0,
+                rms: rms,
+                noiseFloor: noiseFloor,
+                activityThreshold: activityThreshold,
+                rejectionReason: "below audio activity gate",
+                pitchClasses: [],
+                tones: expectedToneDiagnostics(from: [:], threshold: .infinity)
+            )
         }
 
         let windowed = applyHannWindow(samples)
@@ -174,10 +216,27 @@ struct CMajorChordAnalyzer {
             from: correctedAmplitudes,
             threshold: noteThreshold
         )
+        let rejectionReason: String?
+        switch decision {
+        case .cMajor:
+            rejectionReason = nil
+        case .notCMajor:
+            rejectionReason = "non-C-major pitch classes dominate"
+        case .uncertain:
+            rejectionReason = presentChordClasses.isEmpty
+                ? "no C/E/G chord-tone evidence"
+                : "incomplete C/E/G chord-tone evidence"
+        case .silence:
+            rejectionReason = "below audio activity gate"
+        }
+
         return result(
             decision,
             confidence: confidence,
             rms: rms,
+            noiseFloor: noiseFloor,
+            activityThreshold: activityThreshold,
+            rejectionReason: rejectionReason,
             pitchClasses: presentClasses.map { noteNames[$0] },
             tones: tones
         )
@@ -205,6 +264,9 @@ struct CMajorChordAnalyzer {
         _ decision: CMajorChordDecision,
         confidence: Float,
         rms: Float,
+        noiseFloor: Float = 0.00035,
+        activityThreshold: Float = 0.001,
+        rejectionReason: String? = nil,
         pitchClasses: [String],
         tones: [CMajorToneDiagnostic]
     ) -> CMajorChordAnalysis {
@@ -212,6 +274,10 @@ struct CMajorChordAnalyzer {
             decision: decision,
             confidence: confidence,
             rms: rms,
+            estimatedNoiseFloor: noiseFloor,
+            activityThreshold: activityThreshold,
+            activityGatePassed: rms >= activityThreshold,
+            rejectionReason: rejectionReason,
             presentPitchClasses: pitchClasses,
             tones: tones
         )
@@ -251,6 +317,37 @@ struct CMajorChordAnalyzer {
                 - coefficient * previous * previousPrevious
         )
         return 2 * sqrt(power) / windowSum
+    }
+}
+
+/// Tracks a low percentile of recent window levels as an ambient-noise estimate.
+/// The analyzer bounds how much this estimate can raise its activity gate.
+struct CMajorNoiseFloorEstimator {
+    private let historyLimit = 32
+    private let minimumEstimate: Float = 0.00035
+    private var recentLevels: [Float] = []
+
+    mutating func append(rms: Float) -> Float {
+        guard rms.isFinite, rms >= 0 else { return estimatedNoiseFloor }
+        recentLevels.append(rms)
+        if recentLevels.count > historyLimit {
+            recentLevels.removeFirst(recentLevels.count - historyLimit)
+        }
+
+        let sortedLevels = recentLevels.sorted()
+        let percentileIndex = Int(Float(sortedLevels.count - 1) * 0.20)
+        return max(minimumEstimate, sortedLevels[percentileIndex])
+    }
+
+    var estimatedNoiseFloor: Float {
+        guard !recentLevels.isEmpty else { return minimumEstimate }
+        let sortedLevels = recentLevels.sorted()
+        let percentileIndex = Int(Float(sortedLevels.count - 1) * 0.20)
+        return max(minimumEstimate, sortedLevels[percentileIndex])
+    }
+
+    mutating func reset() {
+        recentLevels.removeAll()
     }
 }
 
