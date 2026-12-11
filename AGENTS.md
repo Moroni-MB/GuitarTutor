@@ -22,6 +22,15 @@ The G (3rd) and high E (1st) strings ring open; the low E (6th) string is normal
 
 **Decision:** Deliver an end-to-end first C-major chord experiment before implementing progressive 12-fret calibration. Preserve existing working components. Favor narrow, testable changes over a large rewrite.
 
+### Phase 1 progress — December 11, 2026
+
+- Implemented automatic camera and fretboard scan startup when Camera Practice appears, with a per-view-entry guard and lifecycle generation checks to avoid stale start/stop work.
+- Added live position/steady/ready guidance, a visible Rescan action, and moved calibration/debug tools into a collapsed Advanced and diagnostics section.
+- Automatic first-position readiness is attempted only when geometry direction is non-ambiguous, no early missing gap is reported, and the existing first-three-fret validator accepts the positions. Ambiguous maps retain the manual direction/physical fret 1 confirmation.
+- The calibrated map's `physicalNumberingVerified` value remains authoritative; automatic readiness does not rewrite that flag.
+- Xcode build passed on December 11, 2026. The build reports a Swift concurrency warning at the existing `AVCaptureVideoDataOutputSampleBufferDelegate` registration in `CameraManager.swift` about main-actor-isolated conformance; this phase did not change the frame callback architecture.
+- The user confirmed the physical-guitar startup, calibration, rescan, and exit/re-entry checklist passed on December 11, 2026. Phase 1 device verification is complete; further tracking/audio phases remain out of scope.
+
 ### Current milestone: Stage B.4 — First C major chord recognition
 
 - [x] **B.4.1a — Initial first-position readiness diagnostics.** `CMajorCalibrationValidator` was introduced and connected after map creation; logs show `needsConfirmation` and three candidate positions. This does **not** verify physical numbering.

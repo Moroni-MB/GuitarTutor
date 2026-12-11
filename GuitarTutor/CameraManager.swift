@@ -24,6 +24,9 @@ final class CameraManager: NSObject, ObservableObject {
     
     let session = AVCaptureSession()
     
+    private let lifecycleLock = NSLock()
+    private var cameraLifecycleGeneration = 0
+
     private let sessionQueue = DispatchQueue(
         label: "com.guitartutor.camera.session"
     )
@@ -136,36 +139,50 @@ final class CameraManager: NSObject, ObservableObject {
     }
     
     func startCamera() {
+        let generation = advanceCameraLifecycle()
+
         switch AVCaptureDevice.authorizationStatus(for: .video) {
             
         case .authorized:
-            configureAndStart()
+            configureAndStart(generation: generation)
             
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) {
                 [weak self] granted in
                 
+                guard let self,
+                      self.isCurrentCameraLifecycle(generation) else {
+                    return
+                }
+
                 if granted {
-                    self?.configureAndStart()
+                    self.configureAndStart(generation: generation)
                 } else {
                     DispatchQueue.main.async {
-                        self?.errorMessage =
-                        "Camera permission was denied."
+                        guard self.isCurrentCameraLifecycle(generation) else {
+                            return
+                        }
+                        self.errorMessage = "Camera permission was denied."
                     }
                 }
             }
             
         default:
             DispatchQueue.main.async {
-                self.errorMessage =
-                "Enable camera access in Settings."
+                guard self.isCurrentCameraLifecycle(generation) else {
+                    return
+                }
+                self.errorMessage = "Enable camera access in Settings."
             }
         }
     }
     
-    private func configureAndStart() {
+    private func configureAndStart(generation: Int) {
         sessionQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self,
+                  self.isCurrentCameraLifecycle(generation) else {
+                return
+            }
             
             
             if self.liveFretDetector == nil {
@@ -175,7 +192,8 @@ final class CameraManager: NSObject, ObservableObject {
                     try LiveFretboardDetector()
                 } catch {
                     self.showError(
-                        "Core ML initialization failed: \(error.localizedDescription)"
+                        "Core ML initialization failed: \(error.localizedDescription)",
+                        generation: generation
                     )
                     return
                 }
@@ -196,7 +214,10 @@ final class CameraManager: NSObject, ObservableObject {
                       self.session.canAddInput(input) else {
                     
                     self.session.commitConfiguration()
-                    self.showError("Front camera unavailable.")
+                    self.showError(
+                        "Front camera unavailable.",
+                        generation: generation
+                    )
                     return
                 }
                 
@@ -212,7 +233,10 @@ final class CameraManager: NSObject, ObservableObject {
                 
                 guard self.session.canAddOutput(output) else {
                     self.session.commitConfiguration()
-                    self.showError("Video output unavailable.")
+                    self.showError(
+                        "Video output unavailable.",
+                        generation: generation
+                    )
                     return
                 }
                 
@@ -239,44 +263,106 @@ final class CameraManager: NSObject, ObservableObject {
             }
             
             
-            guard !self.session.isRunning else { return }
-            
+            guard self.isCurrentCameraLifecycle(generation),
+                  !self.session.isRunning else {
+                return
+            }
+
             self.session.startRunning()
-            
+
             DispatchQueue.main.async {
+                guard self.isCurrentCameraLifecycle(generation) else {
+                    return
+                }
                 self.isRunning = true
                 self.errorMessage = nil
             }
         }
     }
     
-    private func showError(_ message: String) {
+    private func showError(
+        _ message: String,
+        generation: Int
+    ) {
         DispatchQueue.main.async {
+            guard self.isCurrentCameraLifecycle(generation) else {
+                return
+            }
             self.errorMessage = message
             self.isRunning = false
         }
     }
+
+    private func advanceCameraLifecycle() -> Int {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
+        cameraLifecycleGeneration += 1
+        return cameraLifecycleGeneration
+    }
+
+    private func isCurrentCameraLifecycle(_ generation: Int) -> Bool {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
+        return cameraLifecycleGeneration == generation
+    }
     
     func stopCamera() {
-        
+        let generation = advanceCameraLifecycle()
+
         sessionQueue.async { [weak self] in
-            guard let self else { return }
-            
+            guard let self,
+                  self.isCurrentCameraLifecycle(generation) else {
+                return
+            }
+
             if self.session.isRunning {
                 self.session.stopRunning()
             }
-            
-            self.stopObjectTracking()
-            self.stopAutoScan()
-            
-            DispatchQueue.main.async {
-                self.isRunning = false
-                self.landmarks = []
-                self.liveFretDetections = []
-                self.liveCameraBoxes = []
-                self.calibratedFretboardMap = nil
-                self.trackedFretboardMap = nil
-                self.clearFirstPositionConfirmation()
+
+            self.visionQueue.async { [weak self] in
+                guard let self,
+                      self.isCurrentCameraLifecycle(generation) else {
+                    return
+                }
+
+                self.isAutoScanEnabled = false
+                self.autoCalibrator.reset()
+                self.fretboardMapBuilder.reset()
+                self.fretboardTracker.stopTracking()
+                self.trackingReferenceMap = nil
+                self.trackingReferenceRegion = nil
+                self.lastVerifiedFrame = nil
+                self.trackingQualityState = .lost
+                self.validatedTrackingOffset = .zero
+                self.recoveryCandidateOffset = nil
+                self.recoveryConfirmationCount = 0
+
+                DispatchQueue.main.async {
+                    guard self.isCurrentCameraLifecycle(generation) else {
+                        return
+                    }
+
+                    self.isRunning = false
+                    self.landmarks = []
+                    self.liveFretDetections = []
+                    self.liveCameraBoxes = []
+                    self.calibratedFretboardMap = nil
+                    self.trackedFretboardMap = nil
+                    self.trackedRect = nil
+                    self.isTracking = false
+                    self.trackingQuality = .lost
+                    self.fingerFretMatches = []
+                    self.clearFirstPositionConfirmation()
+                    self.scanResult = FretboardScanResult(
+                        status: .idle,
+                        acceptedFrames: 0,
+                        requiredFrames: 5,
+                        detectedFrets: 0,
+                        message: "Camera stopped."
+                    )
+                }
             }
         }
     }
@@ -1032,6 +1118,10 @@ final class CameraManager: NSObject, ObservableObject {
         }
 
         let frets = result.firstThreeFrets
+
+        if confirmedFirstPosition?.calibrationID == map.createdAt {
+            return
+        }
 
         let confirmation = ConfirmedFirstPosition(
             fret1Candidate: frets[0].provisionalNumber,

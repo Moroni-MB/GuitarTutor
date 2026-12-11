@@ -107,7 +107,9 @@ final class FretboardAutoCalibrator {
         guard frets.count >= minimumFrets else {
             return reject(
                 detectedFrets: frets.count,
-                message: "Keep more of the fretboard visible."
+                message: frets.isEmpty
+                    ? "Position your guitar in the camera."
+                    : "Move closer and keep the first three frets visible."
             )
         }
 

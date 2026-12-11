@@ -16,6 +16,7 @@ struct CameraPracticeView: View {
     @State private var calibration = FretboardCalibration()
     @State private var isCalibrating = false
     @State private var calibrationRequestID = 0
+    @State private var hasStartedPractice = false
     
     @State private var showCoreMLDebug = false
     
@@ -36,6 +37,29 @@ struct CameraPracticeView: View {
             reverseDirection: reverseFretDirection,
             firstFretConfirmed: firstFretConfirmed
         )
+    }
+
+    private var practiceGuidance: String {
+        if let error = camera.errorMessage {
+            return error
+        }
+
+        if camera.confirmedFirstPosition != nil {
+            return "Fretboard detected! Ready to practice."
+        }
+
+        if let readiness = cMajorReadiness {
+            switch readiness.status {
+            case .ready:
+                return "Fretboard detected! Ready to practice."
+            case .needsConfirmation:
+                return "Check which end has the nut and confirm physical fret 1."
+            case .needsRescan:
+                return "The first three frets are unclear. Rescan with the nut and frets 1–3 visible."
+            }
+        }
+
+        return camera.scanResult.message
     }
 
 
@@ -70,15 +94,48 @@ struct CameraPracticeView: View {
             }
         }
         .onAppear {
+            guard !hasStartedPractice else { return }
+            hasStartedPractice = true
             camera.startCamera()
+            camera.startAutoScan()
+        }
+        .onChange(of: camera.calibratedFretboardMap?.createdAt) { _, _ in
+            automaticallyConfirmFirstPositionWhenCertain()
         }
         .onDisappear {
+            hasStartedPractice = false
             camera.stopCamera()
         }
         .sheet(isPresented: $showCoreMLDebug) {
             CoreMLDebugView()
         }
 
+    }
+
+    private func automaticallyConfirmFirstPositionWhenCertain() {
+        guard let map = camera.calibratedFretboardMap else { return }
+
+        let geometry = FretboardMapGeometryAnalyzer().analyze(frets: map.frets)
+        let firstThreeHaveNoDetectedGap = !geometry.missingGaps.contains {
+            $0.beforeIndex < 2
+        }
+        let firstPositionIsReady = cMajorValidator.validate(
+            map: map,
+            firstFretConfirmed: true
+        ).status == .ready
+
+        guard geometry.nutDirection != .uncertain,
+              geometry.directionConfidence >= 0.25,
+              firstThreeHaveNoDetectedGap,
+              firstPositionIsReady else {
+            return
+        }
+
+        // Automatic readiness is an inference. It keeps the map's
+        // physicalNumberingVerified flag unchanged.
+        reverseFretDirection = false
+        camera.confirmFirstPosition(reverseDirection: false)
+        firstFretConfirmed = true
     }
 
     // MARK: - Camera Preview
@@ -206,66 +263,39 @@ struct CameraPracticeView: View {
             // MARK: - Automatic Fretboard Scan
 
             VStack(alignment: .leading, spacing: 10) {
-
-                Text("AUTOMATIC FRETBOARD SCAN")
+                Label("CAMERA PRACTICE", systemImage: "camera")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Text(camera.scanResult.status.rawValue)
+                Text(practiceGuidance)
                     .font(.headline)
 
-                Text(camera.scanResult.message)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                if camera.calibratedFretboardMap == nil {
+                    Text(camera.scanResult.message)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
 
-                ProgressView(
-                    value: Double(camera.scanResult.acceptedFrames),
-                    total: Double(camera.scanResult.requiredFrames)
-                )
-
-                Text(
-                    "Stable frames: " +
-                    "\(camera.scanResult.acceptedFrames)/" +
-                    "\(camera.scanResult.requiredFrames)"
-                )
-                .font(.caption)
-
-                Text(
-                    "Detected fret candidates: " +
-                    "\(camera.scanResult.detectedFrets)"
-                )
-                .font(.caption)
-
-                // Scan Fretboard button
-                Button {
-
-                    if camera.scanResult.status == .scanning ||
-                       camera.scanResult.status == .searching {
-
-                        camera.stopAutoScan()
-
-                    } else {
-                        
-                        reverseFretDirection = false
-                        firstFretConfirmed = false
-                        
-                        camera.clearFirstPositionConfirmation()
-
-                        camera.startAutoScan()
+                    if camera.scanResult.status == .searching ||
+                       camera.scanResult.status == .scanning {
+                        ProgressView(
+                            value: Double(camera.scanResult.acceptedFrames),
+                            total: Double(camera.scanResult.requiredFrames)
+                        )
+                        .accessibilityLabel(
+                            "Calibration progress, \(camera.scanResult.acceptedFrames) of \(camera.scanResult.requiredFrames) stable frames"
+                        )
                     }
-
-                } label: {
-
-                    Label(
-                        camera.scanResult.status == .scanning ||
-                        camera.scanResult.status == .searching
-                            ? "Stop Scan"
-                            : "Scan Fretboard",
-                        systemImage: "viewfinder"
-                    )
                 }
-                .buttonStyle(.borderedProminent)
 
+                Button {
+                    reverseFretDirection = false
+                    firstFretConfirmed = false
+                    camera.clearFirstPositionConfirmation()
+                    camera.startAutoScan()
+                } label: {
+                    Label("Rescan", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
             }
             .padding()
             .frame(
@@ -288,111 +318,51 @@ struct CameraPracticeView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
-                    Text("Confirm First Three Frets")
-                        .font(.headline)
+                    if readiness.status == .needsConfirmation {
+                        Text("Confirm physical fret 1")
+                            .font(.headline)
 
-                    Text(
-                        "Check the numbered markers on your guitar. " +
-                        "Fret 1 must be closest to the nut."
-                    )
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                        Text(
+                            "Check that fret 1 is the first space after the nut. " +
+                            "Reverse the detected direction if the labels run the wrong way."
+                        )
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
 
-                    Toggle(
-                        "Reverse Fret Direction",
-                        isOn: $reverseFretDirection
-                    )
-                    .onChange(of: reverseFretDirection) { _, _ in
-                        firstFretConfirmed = false
-                        camera.clearFirstPositionConfirmation()
-                    }
-
-                    Text(
-                        reverseFretDirection
-                            ? "Using reversed fret order."
-                            : "Using automatically detected order."
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                    if !readiness.firstThreeFrets.isEmpty {
-
-                        HStack(spacing: 12) {
-                            ForEach(0..<readiness.firstThreeFrets.count,
-                                    id: \.self) { index in
-
-                                VStack(spacing: 4) {
-
-                                    Text("Fret \(index + 1)")
-                                        .font(.caption)
-                                        .bold()
-
-                                    Text(
-                                        "Candidate " +
-                                        "\(readiness.firstThreeFrets[index].provisionalNumber)"
-                                    )
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                }
-                            }
+                        Toggle(
+                            "Reverse fret direction",
+                            isOn: $reverseFretDirection
+                        )
+                        .onChange(of: reverseFretDirection) { _, _ in
+                            firstFretConfirmed = false
+                            camera.clearFirstPositionConfirmation()
                         }
-                    }
 
-                    
-                    Toggle(
-                        "I verified physical fret 1",
-                        isOn: $firstFretConfirmed
-                    )
-                    .disabled(
-                        readiness.status == .needsRescan
-                    )
-                    .onChange(of: firstFretConfirmed) { _, confirmed in
-
-                        if confirmed {
+                        Button {
                             camera.confirmFirstPosition(
                                 reverseDirection: reverseFretDirection
                             )
-                        } else {
-                            camera.clearFirstPositionConfirmation()
-                        }
-                    }
-
-                    Text(readiness.message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    
-                    if let confirmation = camera.confirmedFirstPosition {
-
-                        VStack(alignment: .leading, spacing: 4) {
-
+                            firstFretConfirmed =
+                                camera.confirmedFirstPosition != nil
+                        } label: {
                             Label(
-                                "Physical Frets Confirmed",
-                                systemImage: "checkmark.circle.fill"
+                                "Confirm physical fret 1",
+                                systemImage: "checkmark.circle"
                             )
-                            .foregroundStyle(.green)
+                        }
+                        .buttonStyle(.borderedProminent)
 
-                            Text(
-                                "Fret 1 → Candidate " +
-                                "\(confirmation.fret1Candidate)"
-                            )
-
-                            Text(
-                                "Fret 2 → Candidate " +
-                                "\(confirmation.fret2Candidate)"
-                            )
-
-                            Text(
-                                "Fret 3 → Candidate " +
-                                "\(confirmation.fret3Candidate)"
-                            )
-
-                            Text(
-                                "Live fret positions: " +
-                                "\(camera.liveFirstThreeFrets.count)/3"
-                            )
+                        Text(readiness.message)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        }
+                    }
+
+                    if camera.confirmedFirstPosition != nil {
+                        Label(
+                            "First-position mapping ready",
+                            systemImage: "checkmark.circle.fill"
+                        )
+                        .foregroundStyle(.green)
                     }
 
                     if readiness.status == .ready {
@@ -489,6 +459,8 @@ struct CameraPracticeView: View {
             }
 
 
+            DisclosureGroup("Advanced and diagnostics") {
+                VStack(alignment: .leading, spacing: 12) {
             // MARK: - Saved Fretboard Map
 
             if let map = camera.calibratedFretboardMap {
@@ -510,15 +482,15 @@ struct CameraPracticeView: View {
                         "Accepted frames: \(map.acceptedFrames)"
                     )
 
-                    Text("Physical numbering: Not yet verified")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
                     Text(
-                        "The fretboard map is saved for this " +
-                        "practice session. Neck tracking " +
-                        "will be connected next."
+                        map.physicalNumberingVerified
+                            ? "Physical numbering: verified"
+                            : "Physical numbering: provisional"
                     )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    Text("Live neck tracking is active for this practice session.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -627,9 +599,12 @@ struct CameraPracticeView: View {
                     .foregroundStyle(Color.red)
             }
 
-            Text("Audio feedback coming next")
+            Text("Audio feedback is available in Audio Practice.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                }
+                .padding(.top, 8)
+            }
         }
         .frame(
             maxWidth: .infinity,
