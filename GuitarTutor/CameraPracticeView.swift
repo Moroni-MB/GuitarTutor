@@ -18,6 +18,26 @@ struct CameraPracticeView: View {
     @State private var calibrationRequestID = 0
     
     @State private var showCoreMLDebug = false
+    
+    // MARK: - C Major Calibration Confirmation
+
+    @State private var reverseFretDirection = false
+    @State private var firstFretConfirmed = false
+
+    private let cMajorValidator = CMajorCalibrationValidator()
+
+    private var cMajorReadiness: CMajorCalibrationResult? {
+        guard let map = camera.calibratedFretboardMap else {
+            return nil
+        }
+
+        return cMajorValidator.validate(
+            map: map,
+            reverseDirection: reverseFretDirection,
+            firstFretConfirmed: firstFretConfirmed
+        )
+    }
+
 
     var body: some View {
 
@@ -216,6 +236,7 @@ struct CameraPracticeView: View {
                 )
                 .font(.caption)
 
+                // Scan Fretboard button
                 Button {
 
                     if camera.scanResult.status == .scanning ||
@@ -224,6 +245,11 @@ struct CameraPracticeView: View {
                         camera.stopAutoScan()
 
                     } else {
+                        
+                        reverseFretDirection = false
+                        firstFretConfirmed = false
+                        
+                        camera.clearFirstPositionConfirmation()
 
                         camera.startAutoScan()
                     }
@@ -250,6 +276,217 @@ struct CameraPracticeView: View {
                 Color.secondary.opacity(0.1),
                 in: RoundedRectangle(cornerRadius: 14)
             )
+
+            
+            // MARK: - C Major Fret Confirmation
+
+            if let readiness = cMajorReadiness {
+
+                VStack(alignment: .leading, spacing: 12) {
+
+                    Text("C MAJOR CALIBRATION")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Text("Confirm First Three Frets")
+                        .font(.headline)
+
+                    Text(
+                        "Check the numbered markers on your guitar. " +
+                        "Fret 1 must be closest to the nut."
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                    Toggle(
+                        "Reverse Fret Direction",
+                        isOn: $reverseFretDirection
+                    )
+                    .onChange(of: reverseFretDirection) { _, _ in
+                        firstFretConfirmed = false
+                        camera.clearFirstPositionConfirmation()
+                    }
+
+                    Text(
+                        reverseFretDirection
+                            ? "Using reversed fret order."
+                            : "Using automatically detected order."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    if !readiness.firstThreeFrets.isEmpty {
+
+                        HStack(spacing: 12) {
+                            ForEach(0..<readiness.firstThreeFrets.count,
+                                    id: \.self) { index in
+
+                                VStack(spacing: 4) {
+
+                                    Text("Fret \(index + 1)")
+                                        .font(.caption)
+                                        .bold()
+
+                                    Text(
+                                        "Candidate " +
+                                        "\(readiness.firstThreeFrets[index].provisionalNumber)"
+                                    )
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+
+                    
+                    Toggle(
+                        "I verified physical fret 1",
+                        isOn: $firstFretConfirmed
+                    )
+                    .disabled(
+                        readiness.status == .needsRescan
+                    )
+                    .onChange(of: firstFretConfirmed) { _, confirmed in
+
+                        if confirmed {
+                            camera.confirmFirstPosition(
+                                reverseDirection: reverseFretDirection
+                            )
+                        } else {
+                            camera.clearFirstPositionConfirmation()
+                        }
+                    }
+
+                    Text(readiness.message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    
+                    if let confirmation = camera.confirmedFirstPosition {
+
+                        VStack(alignment: .leading, spacing: 4) {
+
+                            Label(
+                                "Physical Frets Confirmed",
+                                systemImage: "checkmark.circle.fill"
+                            )
+                            .foregroundStyle(.green)
+
+                            Text(
+                                "Fret 1 → Candidate " +
+                                "\(confirmation.fret1Candidate)"
+                            )
+
+                            Text(
+                                "Fret 2 → Candidate " +
+                                "\(confirmation.fret2Candidate)"
+                            )
+
+                            Text(
+                                "Fret 3 → Candidate " +
+                                "\(confirmation.fret3Candidate)"
+                            )
+
+                            Text(
+                                "Live fret positions: " +
+                                "\(camera.liveFirstThreeFrets.count)/3"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if readiness.status == .ready {
+
+                        Label(
+                            "Ready for C Major Finger Mapping",
+                            systemImage: "checkmark.circle.fill"
+                        )
+                        .foregroundStyle(.green)
+
+                    } else if readiness.status == .needsRescan {
+
+                        Label(
+                            "Please rescan the fretboard",
+                            systemImage: "exclamationmark.triangle"
+                        )
+                        .foregroundStyle(.orange)
+                    }
+                    
+                    // MARK: - Finger-to-Fret Diagnostics
+
+                    if camera.confirmedFirstPosition != nil {
+
+                        Divider()
+
+                        
+                        HStack(spacing: 8) {
+
+                            switch camera.trackingQuality {
+
+                            case .reliable:
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+
+                            case .uncertain:
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+
+                            case .lost:
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.red)
+                            }
+
+                            Text(camera.trackingQuality.message)
+                                .font(.caption)
+                        }
+
+                        Text("LIVE FINGER POSITION")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if camera.fingerFretMatches.isEmpty {
+
+                            Text("Position your fretting hand on the neck.")
+                                .font(.subheadline)
+                                .foregroundStyle(.orange)
+
+                        } else {
+
+                            ForEach(camera.fingerFretMatches) { match in
+
+                                HStack {
+
+                                    Text(match.finger.rawValue)
+
+                                    Spacer()
+
+                                    if let fret = match.fretNumber {
+
+                                        Text("Fret \(fret)")
+                                            .foregroundStyle(.green)
+
+                                    } else {
+
+                                        Text("Outside confirmed frets")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .font(.subheadline)
+                            }
+                        }
+                    }
+
+                }
+                .padding()
+                .frame(
+                    maxWidth: .infinity,
+                    alignment: .leading
+                )
+                .background(
+                    Color.blue.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 14)
+                )
+            }
 
 
             // MARK: - Saved Fretboard Map

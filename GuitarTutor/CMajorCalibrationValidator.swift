@@ -24,11 +24,9 @@ struct CMajorCalibrationResult {
 
 struct CMajorCalibrationValidator {
 
-    private let analyzer = FretboardMapGeometryAnalyzer()
-
     func validate(
         map: CalibratedFretboardMap,
-        nutConfirmed: Bool = false,
+        reverseDirection: Bool = false,
         firstFretConfirmed: Bool = false
     ) -> CMajorCalibrationResult {
 
@@ -36,62 +34,69 @@ struct CMajorCalibrationValidator {
             return CMajorCalibrationResult(
                 status: .needsRescan,
                 firstThreeFrets: [],
-                message: "At least three frets must be visible."
+                message: "At least three fret regions are required."
             )
         }
 
-        let analysis = analyzer.analyze(
-            frets: map.frets
+        // The saved map is already ordered by
+        // FretboardMapGeometryAnalyzer.
+        let ordered = map.frets.sorted {
+            $0.provisionalNumber < $1.provisionalNumber
+        }
+
+        let selectedOrder = reverseDirection
+            ? Array(ordered.reversed())
+            : ordered
+
+        let firstThree = Array(selectedOrder.prefix(3))
+
+        // Check that the selected positions are distinct.
+        let firstGap = hypot(
+            firstThree[1].center.x - firstThree[0].center.x,
+            firstThree[1].center.y - firstThree[0].center.y
         )
 
-        // Do not silently reverse an uncertain map.
-        guard analysis.nutDirection != .uncertain else {
-            return CMajorCalibrationResult(
-                status: .needsConfirmation,
-                firstThreeFrets: [],
-                message: "Confirm which end contains the nut."
-            )
-        }
+        let secondGap = hypot(
+            firstThree[2].center.x - firstThree[1].center.x,
+            firstThree[2].center.y - firstThree[1].center.y
+        )
 
-        let ordered = analysis.orderedFrets
-
-        guard ordered.count >= 3 else {
+        guard firstGap > 0.0001,
+              secondGap > 0.0001 else {
             return CMajorCalibrationResult(
                 status: .needsRescan,
                 firstThreeFrets: [],
-                message: "The first three fret regions are unavailable."
+                message: "The first three candidates overlap."
             )
         }
 
-        // A possible missing fret between the
-        // first three candidates makes their
-        // physical numbering unreliable.
-        let earlyGap = analysis.missingGaps.contains {
-            $0.beforeIndex < 2
-        }
+        // Warn about an unusually large gap.
+        // This is only a preliminary geometry check.
+        let gapRatio = max(
+            firstGap / secondGap,
+            secondGap / firstGap
+        )
 
-        guard !earlyGap else {
+        guard gapRatio < 1.7 else {
             return CMajorCalibrationResult(
                 status: .needsRescan,
-                firstThreeFrets: [],
-                message: "A possible fret is missing near the nut."
+                firstThreeFrets: firstThree,
+                message: "Check for a missing fret near the nut."
             )
         }
 
-        // Automatic geometry cannot prove that
-        // the first visible candidate is physical fret 1.
-        guard nutConfirmed && firstFretConfirmed else {
+        guard firstFretConfirmed else {
             return CMajorCalibrationResult(
                 status: .needsConfirmation,
-                firstThreeFrets: Array(ordered.prefix(3)),
-                message: "Confirm the nut and physical fret 1."
+                firstThreeFrets: firstThree,
+                message: "Verify the nut end and physical fret 1."
             )
         }
 
         return CMajorCalibrationResult(
             status: .ready,
-            firstThreeFrets: Array(ordered.prefix(3)),
-            message: "First-position fretboard ready."
+            firstThreeFrets: firstThree,
+            message: "C major fret positions confirmed."
         )
     }
 }

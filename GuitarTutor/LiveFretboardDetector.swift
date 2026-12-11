@@ -131,7 +131,7 @@ final class LiveFretboardDetector {
             cameraBoxes: boxes
         )
     }
-
+    
     // MARK: - Prepare Camera Frame
 
     private func prepareInput(

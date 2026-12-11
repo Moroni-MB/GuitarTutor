@@ -34,6 +34,14 @@ final class CameraManager: NSObject, ObservableObject {
     )
     
     private let detector = HandPoseDetector()
+    
+    // MARK: - Finger-to-Fret Mapping
+
+    private let fingerFretMapper = FingerFretMapper()
+
+    @Published private(set) var fingerFretMatches:
+        [FingerFretMatch] = []
+
     private let fretboardTracker = FretboardTracker()
     
     private var liveFretDetector: LiveFretboardDetector?
@@ -47,10 +55,24 @@ final class CameraManager: NSObject, ObservableObject {
     @Published private(set) var calibratedFretboardMap:
     CalibratedFretboardMap?
     
+    // MARK: - Confirmed C Major Position
+
+    @Published private(set) var confirmedFirstPosition:
+        ConfirmedFirstPosition?
+
+    // The three physical fret positions, updated
+    // from the latest tracked map.
+    @Published private(set) var liveFirstThreeFrets:
+        [MappedFret] = []
+
+    
     // The original map captured during calibration.
     // Access these properties only on visionQueue.
     private var trackingReferenceMap: CalibratedFretboardMap?
     private var trackingReferenceRegion: CGRect?
+    
+    @Published private(set) var trackingQuality:
+        FretboardTrackingQuality = .lost
     
     // MARK: - Tracking Recovery State
 
@@ -63,6 +85,19 @@ final class CameraManager: NSObject, ObservableObject {
     private var recoveryConfirmationCount = 0
 
     private let recoveryRequiredFrames = 3
+
+    // MARK: - Tracking Reliability
+
+    // These properties are accessed on visionQueue.
+    private var trackingQualityState:
+        FretboardTrackingQuality = .lost
+
+    private var lastVerifiedFrame: Int?
+
+    // Experimental thresholds.
+    // Revisit these after physical-guitar testing.
+    private let maximumReliableDisagreement: CGFloat = 0.035
+    private let maximumVerificationAge = 30
 
     
     // Updated positions while the neck is tracked.
@@ -241,6 +276,7 @@ final class CameraManager: NSObject, ObservableObject {
                 self.liveCameraBoxes = []
                 self.calibratedFretboardMap = nil
                 self.trackedFretboardMap = nil
+                self.clearFirstPositionConfirmation()
             }
         }
     }
@@ -255,8 +291,18 @@ final class CameraManager: NSObject, ObservableObject {
             self.trackingReferenceMap = nil
             self.trackingReferenceRegion = nil
             
+            self.lastVerifiedFrame = nil
+            self.trackingQualityState = .lost
+            self.validatedTrackingOffset = .zero
+            self.recoveryCandidateOffset = nil
+            self.recoveryConfirmationCount = 0
+
+            
             DispatchQueue.main.async {
                 self.trackedFretboardMap = nil
+                self.trackingQuality = .lost
+                self.fingerFretMatches = []
+                self.liveFirstThreeFrets = []
             }
             
             self.fretboardTracker.startTracking(
@@ -290,10 +336,17 @@ final class CameraManager: NSObject, ObservableObject {
             self.trackingReferenceMap = nil
             self.trackingReferenceRegion = nil
             
+            self.lastVerifiedFrame = nil
+            self.trackingQualityState = .lost
+            
             DispatchQueue.main.async {
                 self.isTracking = false
                 self.trackedRect = nil
                 self.trackedFretboardMap = nil
+                self.trackingQuality = .lost
+                
+                self.fingerFretMatches = []
+                self.liveFirstThreeFrets = []
             }
         }
     }
@@ -398,6 +451,9 @@ final class CameraManager: NSObject, ObservableObject {
         recoveryCandidateOffset = nil
         recoveryConfirmationCount = 0
         
+        lastVerifiedFrame = nil
+        trackingQualityState = .uncertain
+        
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             
@@ -480,8 +536,10 @@ final class CameraManager: NSObject, ObservableObject {
 
         // Experimental threshold for normalized
         // camera coordinates.
-        if disagreement > 0.035 {
+        if disagreement > maximumReliableDisagreement {
 
+            trackingQualityState = .uncertain
+            
             print("\n=== VISION DRIFT WARNING ===")
             print("Disagreement:", disagreement)
 
@@ -658,6 +716,9 @@ final class CameraManager: NSObject, ObservableObject {
         print("Matched frets:", offsets.count)
         print("Correction X:", correctionX)
         print("Correction Y:", correctionY)
+        
+        // All verification guards passed.
+        lastVerifiedFrame = frameCounter
 
         return CalibratedFretboardMap(
             frets: correctedFrets,
@@ -902,6 +963,11 @@ final class CameraManager: NSObject, ObservableObject {
 
         // Accept the independently verified location.
         validatedTrackingOffset = proposedOffset
+        
+        // Recovery was confirmed across multiple
+        // Core ML observations.
+        lastVerifiedFrame = frameCounter
+        trackingQualityState = .reliable
 
         let recovered = translatedMap(
             from: reference,
@@ -917,6 +983,16 @@ final class CameraManager: NSObject, ObservableObject {
                 fromCameraRect: recovered.neckRegion
             )
         )
+        
+        guard fretboardTracker.isTracking else {
+            print("Tracking recovery failed to restart Vision.")
+
+            lastVerifiedFrame = nil
+            trackingQualityState = .lost
+
+            return nil
+        }
+
 
         recoveryCandidateOffset = nil
         recoveryConfirmationCount = 0
@@ -926,6 +1002,64 @@ final class CameraManager: NSObject, ObservableObject {
         print("New neck region:", recovered.neckRegion)
 
         return recovered
+    }
+
+    
+    // MARK: - Confirm First Position
+
+    func confirmFirstPosition(
+        reverseDirection: Bool
+    ) {
+
+        // This method is called by SwiftUI
+        // on the main thread.
+        guard let map = calibratedFretboardMap else {
+            return
+        }
+
+        let validator = CMajorCalibrationValidator()
+
+        let result = validator.validate(
+            map: map,
+            reverseDirection: reverseDirection,
+            firstFretConfirmed: true
+        )
+
+        guard result.status == .ready,
+              result.firstThreeFrets.count == 3 else {
+            print("C major confirmation rejected.")
+            return
+        }
+
+        let frets = result.firstThreeFrets
+
+        let confirmation = ConfirmedFirstPosition(
+            fret1Candidate: frets[0].provisionalNumber,
+            fret2Candidate: frets[1].provisionalNumber,
+            fret3Candidate: frets[2].provisionalNumber,
+            calibrationID: map.createdAt,
+            confirmedAt: Date()
+        )
+
+        confirmedFirstPosition = confirmation
+
+        // Resolve against the most recent map
+        // when tracking is available.
+        let currentMap = trackedFretboardMap ?? map
+
+        liveFirstThreeFrets =
+            confirmation.resolve(in: currentMap) ?? []
+
+        print("\n=== C MAJOR POSITION CONFIRMED ===")
+        print("Physical fret 1:", confirmation.fret1Candidate)
+        print("Physical fret 2:", confirmation.fret2Candidate)
+        print("Physical fret 3:", confirmation.fret3Candidate)
+    }
+
+    func clearFirstPositionConfirmation() {
+        confirmedFirstPosition = nil
+        liveFirstThreeFrets = []
+        fingerFretMatches = []
     }
 
 }
@@ -1299,6 +1433,62 @@ extension CameraManager:
         }
         
         
+        // MARK: - Evaluate Tracking Reliability
+
+        let frameTrackingQuality: FretboardTrackingQuality
+
+        if !trackingActive || movingFretboardMap == nil {
+
+            frameTrackingQuality = .lost
+
+        } else {
+
+            let verificationIsRecent: Bool
+
+            if let lastVerifiedFrame {
+                verificationIsRecent =
+                    frameCounter - lastVerifiedFrame <=
+                    maximumVerificationAge
+            } else {
+                verificationIsRecent = false
+            }
+
+            let visionAgrees: Bool
+
+            if let trackedRegion,
+               let referenceRegion = trackingReferenceRegion {
+
+                let cameraRegion = cameraRect(
+                    fromVisionRect: trackedRegion
+                )
+
+                let visionOffset = CGPoint(
+                    x: cameraRegion.midX - referenceRegion.midX,
+                    y: cameraRegion.midY - referenceRegion.midY
+                )
+
+                let disagreement = hypot(
+                    visionOffset.x - validatedTrackingOffset.x,
+                    visionOffset.y - validatedTrackingOffset.y
+                )
+
+                visionAgrees =
+                    disagreement <= maximumReliableDisagreement
+
+            } else {
+                visionAgrees = false
+            }
+
+            frameTrackingQuality =
+                verificationIsRecent && visionAgrees
+                ? .reliable
+                : .uncertain
+        }
+
+        // Keep the queue-owned state synchronized
+        // with the result for this frame.
+        trackingQualityState = frameTrackingQuality
+
         
         // Publish results to SwiftUI.
         
@@ -1307,6 +1497,7 @@ extension CameraManager:
                     guard let self else { return }
 
                     self.landmarks = points
+                    self.trackingQuality = frameTrackingQuality
 
                     // Avoid overwriting a newly initialized tracker
                     // with state captured earlier in this frame.
@@ -1331,6 +1522,28 @@ extension CameraManager:
 
                         self.isTracking = trackingActive
                         self.trackedFretboardMap = movingFretboardMap
+                        
+                        // MARK: - Update Confirmed Physical Frets
+
+                        if let confirmation = self.confirmedFirstPosition {
+
+                            let currentMap =
+                                movingFretboardMap ??
+                                self.calibratedFretboardMap
+
+                            if let currentMap,
+                               currentMap.createdAt == confirmation.calibrationID {
+
+                                self.liveFirstThreeFrets =
+                                    confirmation.resolve(in: currentMap) ?? []
+
+                            } else {
+
+                                self.liveFirstThreeFrets = []
+                            }
+
+                        }
+
                     }
 
 
@@ -1339,6 +1552,30 @@ extension CameraManager:
                         self.liveFretDetections = fretDetections
                         self.liveCameraBoxes = cameraBoxes
                     }
+            
+                    
+            
+            // MARK: - Experimental Finger-to-Fret Mapping
+
+            if trackingActive,
+               let confirmation = self.confirmedFirstPosition,
+               let currentMap = movingFretboardMap,
+               currentMap.createdAt == confirmation.calibrationID,
+               let confirmedFrets = confirmation.resolve(
+                   in: currentMap
+               ) {
+
+                self.fingerFretMatches = self.fingerFretMapper.map(
+                    landmarks: points,
+                    frets: confirmedFrets
+                )
+
+            } else {
+
+                self.fingerFretMatches = []
+            }
+
+
                 }
 
             } // Closes captureOutput()
@@ -1367,11 +1604,18 @@ extension CameraManager:
                 self.validatedTrackingOffset = .zero
                 self.recoveryCandidateOffset = nil
                 self.recoveryConfirmationCount = 0
+                
+                lastVerifiedFrame = nil
+                trackingQualityState = .lost
 
                 DispatchQueue.main.async {
                     self.trackedFretboardMap = nil
                     self.trackedRect = nil
                     self.isTracking = false
+                    self.trackingQuality = .lost
+                    
+                    // Clear the previous C major confirmation
+                    self.clearFirstPositionConfirmation()
                 }
 
                 
