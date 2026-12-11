@@ -12,6 +12,7 @@ import SwiftUI
 struct CameraPracticeView: View {
 
     @StateObject private var camera = CameraManager()
+    @StateObject private var chordAudio = CMajorAudioPracticeModel()
     
     @State private var calibration = FretboardCalibration()
     @State private var isCalibrating = false
@@ -62,6 +63,17 @@ struct CameraPracticeView: View {
         return camera.scanResult.message
     }
 
+    private var audioStatusColor: Color {
+        switch chordAudio.displayState {
+        case .cMajorDetected:
+            return .green
+        case .notConfidentC, .permissionRequired, .setupError:
+            return .orange
+        case .starting, .listening, .soundDetected, .analyzing, .unclear:
+            return .secondary
+        }
+    }
+
 
     var body: some View {
 
@@ -98,6 +110,7 @@ struct CameraPracticeView: View {
             hasStartedPractice = true
             camera.startCamera()
             camera.startAutoScan()
+            chordAudio.startListening()
         }
         .onChange(of: camera.calibratedFretboardMap?.createdAt) { _, _ in
             automaticallyConfirmFirstPositionWhenCertain()
@@ -105,6 +118,7 @@ struct CameraPracticeView: View {
         .onDisappear {
             hasStartedPractice = false
             camera.stopCamera()
+            chordAudio.stopListening()
         }
         .sheet(isPresented: $showCoreMLDebug) {
             CoreMLDebugView()
@@ -307,6 +321,29 @@ struct CameraPracticeView: View {
                 in: RoundedRectangle(cornerRadius: 14)
             )
 
+
+            // MARK: - Experimental C Major Audio Recognition
+
+            VStack(alignment: .leading, spacing: 8) {
+                Label("AUDIO PRACTICE", systemImage: "waveform")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Text(chordAudio.displayState.message)
+                    .font(.headline)
+                    .foregroundStyle(audioStatusColor)
+
+                Text("Strum C major. Audio checks pitch classes; it does not verify each string or the exact fingering.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color.secondary.opacity(0.1),
+                in: RoundedRectangle(cornerRadius: 14)
+            )
+
             
             // MARK: - C Major Fret Confirmation
 
@@ -461,6 +498,23 @@ struct CameraPracticeView: View {
 
             DisclosureGroup("Advanced and diagnostics") {
                 VStack(alignment: .leading, spacing: 12) {
+                    Text("CHORD AUDIO DIAGNOSTICS")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Text(chordAudio.diagnosticSummary)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled)
+
+                    if let analysis = chordAudio.latestAnalysis {
+                        Text("C/E/G pitch classes: \(analysis.presentPitchClasses.joined(separator: ", "))")
+                            .font(.caption)
+                        Text("Confidence: \(Int(analysis.confidence * 100))% · Input RMS: \(String(format: "%.3f", analysis.rms))")
+                            .font(.caption)
+                    }
+
+                    Divider()
+
             // MARK: - Saved Fretboard Map
 
             if let map = camera.calibratedFretboardMap {
