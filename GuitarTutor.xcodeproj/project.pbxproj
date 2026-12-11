@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		66D0849D30CA2185007DA668 /* AGENTS.md in Resources */ = {isa = PBXBuildFile; fileRef = 66D0849C30CA2185007DA668 /* AGENTS.md */; };
+		66D084F230CBD870007DA668 /* AGENTS (1).md in Resources */ = {isa = PBXBuildFile; fileRef = 66D084F130CBD870007DA668 /* AGENTS (1).md */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -33,6 +34,7 @@
 		6625EF7D3062EB4700407AEC /* GuitarTutorTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GuitarTutorTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		6625EF873062EB4700407AEC /* GuitarTutorUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GuitarTutorUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		66D0849C30CA2185007DA668 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
+		66D084F130CBD870007DA668 /* AGENTS (1).md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "AGENTS (1).md"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -82,6 +84,7 @@
 			isa = PBXGroup;
 			children = (
 				66D0849C30CA2185007DA668 /* AGENTS.md */,
+				66D084F130CBD870007DA668 /* AGENTS (1).md */,
 				662009A530ABABBC008F64DE /* README.md */,
 				6625EF723062EB4500407AEC /* GuitarTutor */,
 				6625EF803062EB4700407AEC /* GuitarTutorTests */,
@@ -221,6 +224,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				66D0849D30CA2185007DA668 /* AGENTS.md in Resources */,
+				66D084F230CBD870007DA668 /* AGENTS (1).md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
